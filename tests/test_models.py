@@ -40,19 +40,18 @@ def test_alarm_invalid_transition():
         severity="low", category="equipment",
         message="test", trigger_value=1.0, threshold=2.0,
     )
-    a.transition(AlarmState.cleared)
     with pytest.raises(ValueError, match="Invalid transition"):
-        a.transition(AlarmState.active)
+        a.transition(AlarmState.cleared)
 
 
-def test_alarm_skip_ack_to_clear():
+def test_alarm_cannot_skip_ack_to_clear():
     a = Alarm(
         id="a3", tag_id="t1", device_id="d1",
         severity="info", category="quality",
         message="test", trigger_value=1.0, threshold=2.0,
     )
-    a.transition(AlarmState.cleared)
-    assert a.state == AlarmState.cleared
+    with pytest.raises(ValueError, match="Invalid transition"):
+        a.transition(AlarmState.cleared)
 
 
 def test_oee_calculation():

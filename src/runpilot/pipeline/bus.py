@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable
 
@@ -81,7 +82,10 @@ class NATSBus:
 
     async def disconnect(self) -> None:
         if self._nc and not self._nc.is_closed:
-            await self._nc.drain()
+            try:
+                await asyncio.wait_for(self._nc.drain(), timeout=5.0)
+            except (asyncio.TimeoutError, Exception):
+                await self._nc.close()
 
     @property
     def nc(self) -> nats.aio.client.Client:

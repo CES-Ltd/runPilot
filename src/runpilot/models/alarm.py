@@ -30,7 +30,7 @@ class AlarmCategory(str, Enum):
 
 
 VALID_TRANSITIONS: dict[AlarmState, set[AlarmState]] = {
-    AlarmState.active: {AlarmState.acknowledged, AlarmState.cleared},
+    AlarmState.active: {AlarmState.acknowledged},
     AlarmState.acknowledged: {AlarmState.cleared},
     AlarmState.cleared: set(),
 }

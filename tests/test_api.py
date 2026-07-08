@@ -40,8 +40,8 @@ def app_client(tmp_path):
     audit.connect()
     audit._conn = _reopen_mt(audit._conn, audit.db_path)
 
-    auth_db.create_user("admin", "admin123", Role.admin)
-    auth_db.create_user("viewer", "viewer123", Role.viewer)
+    auth_db.create_user("admin", "admin1234567!", Role.admin)
+    auth_db.create_user("viewer", "viewer1234567!", Role.viewer)
 
     app = create_app(config, asset_db, ts_db, auth_db, audit)
     client = TestClient(app)
@@ -53,7 +53,7 @@ def app_client(tmp_path):
     audit.close()
 
 
-def _login(client, username="admin", password="admin123"):
+def _login(client, username="admin", password="admin1234567!"):
     resp = client.post("/login", json={"username": username, "password": password})
     return resp.json()["token"]
 
@@ -74,7 +74,10 @@ def test_version(app_client):
 
 def test_login_success(app_client):
     client, *_ = app_client
-    resp = client.post("/login", json={"username": "admin", "password": "admin123"})
+    resp = client.post(
+        "/login",
+        json={"username": "admin", "password": "admin1234567!"},
+    )
     assert resp.status_code == 200
     assert "token" in resp.json()
 

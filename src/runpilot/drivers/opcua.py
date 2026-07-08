@@ -1,6 +1,9 @@
 """OPC-UA driver — asyncua, subscriptions primary, polling fallback."""
+
 from __future__ import annotations
 
+import itertools
+import os
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -16,14 +19,8 @@ from runpilot.drivers.base import (
     TagReading,
 )
 
-_seq = 0
-_STALE_FACTOR = 5  # reading older than 5× its poll interval is UNCERTAIN
-
-
-def _next_seq() -> int:
-    global _seq
-    _seq += 1
-    return _seq
+_seq = itertools.count(1)
+_STALE_FACTOR = 5
 
 
 def _maybe_generate_cert(cert_dir: Path) -> tuple[Path, Path] | None:
@@ -63,6 +60,7 @@ def _maybe_generate_cert(cert_dir: Path) -> tuple[Path, Path] | None:
                 serialization.NoEncryption(),
             )
         )
+        os.chmod(key_path, 0o600)
         cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
         return cert_path, key_path
     except ImportError:
@@ -166,7 +164,14 @@ class OpcUaDriver:
             await sub.subscribe_data_change(nodes)
             self._subscription = sub
             self._sub_active = True
-        except Exception:
+        except Exception as exc:
+            import structlog
+            structlog.get_logger().warning(
+                "opcua.subscription_failed",
+                device_id=self.device_id,
+                reason=str(exc),
+                fallback="polling",
+            )
             self._sub_active = False
             self._subscription = None
 
@@ -228,7 +233,7 @@ class OpcUaDriver:
             unit=tag.unit,
             data_type=tag.data_type,
             device_id=self.device_id,
-            sequence=_next_seq(),
+            sequence=next(_seq),
         )
 
     async def _poll_tags(self, tag_ids: list[str]) -> list[TagReading]:
@@ -258,7 +263,7 @@ class OpcUaDriver:
                         unit=tag.unit,
                         data_type=tag.data_type,
                         device_id=self.device_id,
-                        sequence=_next_seq(),
+                        sequence=next(_seq),
                     )
                 )
             except Exception:
@@ -275,7 +280,7 @@ class OpcUaDriver:
             unit=tag.unit if tag else "",
             data_type=tag.data_type if tag else "unknown",
             device_id=self.device_id,
-            sequence=_next_seq(),
+            sequence=next(_seq),
         )
 
     async def write_tag(self, tag_id: str, value: Any) -> None:
@@ -301,7 +306,6 @@ class OpcUaDriver:
             await self._client.get_namespace_array()
             return True
         except Exception:
-            self._state = ConnectionState.DISCONNECTED
             return False
 
     def get_capabilities(self) -> DriverCapabilities:

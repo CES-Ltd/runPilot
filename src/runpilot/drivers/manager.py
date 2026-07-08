@@ -3,10 +3,14 @@ from __future__ import annotations
 
 import asyncio
 import random
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
+
+import structlog
 
 from runpilot.config.schema import DeviceConfig, DriverType, PollGroup, RunPilotConfig
 from runpilot.drivers.base import ConnectionState, PLCDriver, TagReading
+
+_log = structlog.get_logger()
 
 
 def _make_driver(dev: DeviceConfig) -> PLCDriver:
@@ -37,9 +41,9 @@ class DriverManager:
         self._backoff_attempts: dict[str, int] = {}
         self._reconnect_sem = asyncio.Semaphore(self._MAX_RECONNECTS)
         self._running = False
-        self._callbacks: list[Callable[[TagReading], None]] = []
+        self._callbacks: list[Callable[[TagReading], Awaitable[None]]] = []
 
-    def add_callback(self, cb: Callable[[TagReading], None]) -> None:
+    def add_callback(self, cb: Callable[[TagReading], Awaitable[None]]) -> None:
         self._callbacks.append(cb)
 
     def get_driver(self, device_id: str) -> PLCDriver | None:
@@ -115,7 +119,7 @@ class DriverManager:
                     self._backoff_attempts[device_id] = 0
                     connected = True
                 except Exception:
-                    pass
+                    _log.exception("driver.connect_failed", device_id=device_id)
 
             if not connected:
                 if not self._running:
@@ -163,7 +167,7 @@ class DriverManager:
                     readings = await driver.read_tags(tag_ids)
                     for reading in readings:
                         for cb in self._callbacks:
-                            cb(reading)
+                            await cb(reading)
                 except Exception:
-                    pass
+                    _log.exception("driver.poll_error", device_id=driver.device_id)
             await asyncio.sleep(interval)

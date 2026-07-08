@@ -4,12 +4,23 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from typing import Any
 
 import aiomqtt
+import structlog
 
 from runpilot.config.schema import MQTTConnectorConfig
 from runpilot.connectors.base import ConnectorState, OutputConnector
+
+_log = structlog.get_logger()
+_TOPIC_UNSAFE = re.compile(r"[#+\x00]")
+_BACKOFF_INIT = 1.0
+_BACKOFF_MAX = 60.0
+
+
+def _sanitize_topic(topic: str) -> str:
+    return _TOPIC_UNSAFE.sub("_", topic)
 
 
 class MQTTConnector(OutputConnector):
@@ -28,7 +39,7 @@ class MQTTConnector(OutputConnector):
         self._state = ConnectorState.RUNNING
         self._task = asyncio.create_task(self._run(), name=f"mqtt-{self.connector_id}")
 
-    async def _run(self) -> None:
+    def _build_kwargs(self) -> dict[str, Any]:
         kwargs: dict[str, Any] = {
             "hostname": self._cfg.broker,
             "port": self._cfg.port,
@@ -36,29 +47,47 @@ class MQTTConnector(OutputConnector):
         if self._cfg.username:
             kwargs["username"] = self._cfg.username
         if self._cfg.password:
-            kwargs["password"] = self._cfg.password
+            kwargs["password"] = self._cfg.password.get_secret_value()
         if self._cfg.tls:
             import ssl
             kwargs["tls_context"] = ssl.create_default_context()
+        return kwargs
 
-        try:
-            async with aiomqtt.Client(**kwargs) as client:
-                while True:
-                    batch = await self._queue.get()
-                    for item in batch:
-                        try:
-                            topic = self._cfg.topic_template.format_map(item)
-                        except KeyError:
-                            topic = self._cfg.topic_template
-                        await client.publish(
-                            topic,
-                            json.dumps(item).encode(),
-                            qos=self._cfg.qos,
-                        )
-        except asyncio.CancelledError:
-            pass
-        except Exception:
-            self._state = ConnectorState.DEGRADED
+    async def _run(self) -> None:
+        kwargs = self._build_kwargs()
+        backoff = _BACKOFF_INIT
+
+        while True:
+            try:
+                async with aiomqtt.Client(**kwargs) as client:
+                    self._state = ConnectorState.RUNNING
+                    backoff = _BACKOFF_INIT
+                    _log.info("mqtt_connected", connector_id=self.connector_id)
+                    while True:
+                        batch = await self._queue.get()
+                        for item in batch:
+                            try:
+                                topic = _sanitize_topic(
+                                    self._cfg.topic_template.format_map(item)
+                                )
+                            except KeyError:
+                                topic = _sanitize_topic(self._cfg.topic_template)
+                            await client.publish(
+                                topic,
+                                json.dumps(item).encode(),
+                                qos=self._cfg.qos,
+                            )
+            except asyncio.CancelledError:
+                return
+            except Exception:
+                self._state = ConnectorState.DEGRADED
+                _log.exception(
+                    "mqtt_connection_lost",
+                    connector_id=self.connector_id,
+                    backoff=backoff,
+                )
+                await asyncio.sleep(backoff)
+                backoff = min(backoff * 2, _BACKOFF_MAX)
 
     async def send_batch(self, batch: list[dict[str, Any]]) -> None:
         await self._queue.put(batch)

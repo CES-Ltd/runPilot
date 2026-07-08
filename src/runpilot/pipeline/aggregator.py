@@ -6,9 +6,14 @@ import statistics
 from collections import defaultdict
 from datetime import datetime, timezone
 
-from runpilot.drivers.base import TagReading
+import structlog
+
+from runpilot.drivers.base import Quality, TagReading
 from runpilot.pipeline.stages import PipelineStage
 from runpilot.proto_gen.runpilot.telemetry.v1.telemetry_pb2 import AggregatedPoint
+
+_log = structlog.get_logger()
+_MAX_BUCKET_VALUES = 100_000
 
 
 def _parse_window(spec: str) -> int:
@@ -43,6 +48,8 @@ class AggregatorStage(PipelineStage):
         self._last_mean: dict[tuple[str, str, int], float] = {}
 
     async def process(self, reading: TagReading) -> TagReading | None:
+        if reading.quality == Quality.BAD:
+            return reading
         try:
             fv = float(reading.value)
         except (TypeError, ValueError):
@@ -51,7 +58,10 @@ class AggregatorStage(PipelineStage):
         ts_s = reading.timestamp_utc.timestamp()
         for ws in self._window_secs:
             wid = int(ts_s // ws)
-            self._buckets[(reading.tag_id, reading.device_id, ws, wid)].append(fv)
+            bucket = self._buckets[(reading.tag_id, reading.device_id, ws, wid)]
+            if len(bucket) >= _MAX_BUCKET_VALUES:
+                continue
+            bucket.append(fv)
         return reading
 
     def flush_windows(self, now_s: float | None = None) -> list[AggregatedPoint]:

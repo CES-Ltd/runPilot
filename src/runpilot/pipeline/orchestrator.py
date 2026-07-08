@@ -6,11 +6,15 @@ import asyncio
 import json
 from typing import Any
 
+import structlog
+
 from runpilot.pipeline.aggregator import AggregatorStage
 from runpilot.pipeline.bus import NATSBus, proto_to_reading
 from runpilot.pipeline.enricher import EnricherStage
 from runpilot.pipeline.validator import ValidatorStage
 from runpilot.proto_gen.runpilot.telemetry.v1.telemetry_pb2 import TelemetryPoint
+
+_log = structlog.get_logger()
 
 
 class PipelineOrchestrator:
@@ -62,44 +66,60 @@ class PipelineOrchestrator:
             await stage.stop()
 
     async def _on_raw(self, msg: Any) -> None:
-        pt = TelemetryPoint()
-        pt.ParseFromString(msg.data)
-        reading = proto_to_reading(pt)
-        out = await self._validator.process(reading)
-        if out:
-            await self._bus.publish_reading("validated", out)
+        try:
+            pt = TelemetryPoint()
+            pt.ParseFromString(msg.data)
+            reading = proto_to_reading(pt)
+            out = await self._validator.process(reading)
+            if out:
+                await self._bus.publish_reading("validated", out)
+        except Exception:
+            _log.exception("pipeline.on_raw_error")
 
     async def _on_validated(self, msg: Any) -> None:
-        pt = TelemetryPoint()
-        pt.ParseFromString(msg.data)
-        reading = proto_to_reading(pt)
-        out = await self._enricher.process(reading)
-        if out:
-            await self._bus.publish_reading("enriched", out)
+        try:
+            pt = TelemetryPoint()
+            pt.ParseFromString(msg.data)
+            reading = proto_to_reading(pt)
+            out = await self._enricher.process(reading)
+            if out:
+                await self._bus.publish_reading("enriched", out)
+        except Exception:
+            _log.exception("pipeline.on_validated_error")
 
     async def _on_enriched(self, msg: Any) -> None:
-        pt = TelemetryPoint()
-        pt.ParseFromString(msg.data)
-        reading = proto_to_reading(pt)
-        await self._aggregator.process(reading)
+        try:
+            pt = TelemetryPoint()
+            pt.ParseFromString(msg.data)
+            reading = proto_to_reading(pt)
+            await self._aggregator.process(reading)
+        except Exception:
+            _log.exception("pipeline.on_enriched_error")
 
     async def _flush_loop(self) -> None:
         while True:
-            await asyncio.sleep(self._flush_s)
-            points = self._aggregator.flush_windows()
-            for pt in points:
-                await self._bus.publish_aggregated("aggregated", pt)
+            try:
+                await asyncio.sleep(self._flush_s)
+                points = self._aggregator.flush_windows()
+                for pt in points:
+                    await self._bus.publish_aggregated("aggregated", pt)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                _log.exception("pipeline.flush_error")
 
     async def _health_loop(self) -> None:
         stages = (self._validator, self._enricher, self._aggregator)
         while True:
-            await asyncio.sleep(self._health_s)
-            for stage in stages:
-                h = await stage.health()
-                try:
+            try:
+                await asyncio.sleep(self._health_s)
+                for stage in stages:
+                    h = await stage.health()
                     await self._bus.nc.publish(
                         f"_sys.health.{stage.stage_id}",
                         json.dumps(h).encode(),
                     )
-                except Exception:
-                    pass
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                _log.exception("pipeline.health_error")

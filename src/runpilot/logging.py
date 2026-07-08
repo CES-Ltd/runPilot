@@ -52,4 +52,17 @@ def setup_logging(cfg: LoggingConfig | None = None) -> None:
     root = logging.getLogger()
     root.handlers.clear()
     root.addHandler(handler)
+
+    if cfg.file:
+        from pathlib import Path
+        Path(cfg.file).parent.mkdir(parents=True, exist_ok=True)
+        fh = logging.FileHandler(cfg.file)
+        fh.setFormatter(
+            structlog.stdlib.ProcessorFormatter(
+                processor=structlog.processors.JSONRenderer(),
+                foreign_pre_chain=shared_processors,
+            )
+        )
+        root.addHandler(fh)
+
     root.setLevel(level)

@@ -4,16 +4,19 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 
-from runpilot.models.alarm import AlarmState
-from runpilot.security.rbac import Permission, check_permission
+from runpilot.models.alarm import Alarm, AlarmState
+from runpilot.security.rbac import Permission, require_permission
 
 router = APIRouter(prefix="/api/alarms", tags=["alarms"])
 
 
-@router.get("")
+@router.get(
+    "",
+    dependencies=[Depends(require_permission(Permission.view_data))],
+)
 async def list_alarms(
     request: Request,
     state: str | None = None,
@@ -33,30 +36,37 @@ async def list_alarms(
     return JSONResponse([dict(r) for r in rows])
 
 
-@router.post("/{alarm_id}/acknowledge")
+@router.post(
+    "/{alarm_id}/acknowledge",
+    dependencies=[Depends(require_permission(Permission.acknowledge_alarm))],
+)
 async def acknowledge(request: Request, alarm_id: str) -> JSONResponse:
-    user = getattr(request.state, "user", None)
-    if not user or not check_permission(user, Permission.acknowledge_alarm):
-        return JSONResponse({"detail": "Forbidden"}, status_code=403)
+    user = request.state.user
     asset_db = request.app.state.asset_db
     row = asset_db.conn.execute(
-        "SELECT state FROM alarms WHERE id = ?", (alarm_id,)
+        "SELECT * FROM alarms WHERE id = ?", (alarm_id,)
     ).fetchone()
     if not row:
         return JSONResponse({"detail": "Not found"}, status_code=404)
-    if row["state"] != AlarmState.active.value:
-        return JSONResponse(
-            {"detail": f"Cannot acknowledge alarm in state '{row['state']}'"},
-            status_code=400,
-        )
-    from datetime import datetime, timezone
+
+    alarm = Alarm(**dict(row))
+    try:
+        alarm.transition(AlarmState.acknowledged)
+    except ValueError as e:
+        return JSONResponse({"detail": str(e)}, status_code=400)
+
     asset_db.conn.execute(
         "UPDATE alarms SET state = ?, acknowledged_at = ? WHERE id = ?",
-        (
-            AlarmState.acknowledged.value,
-            datetime.now(timezone.utc).isoformat(),
-            alarm_id,
-        ),
+        (alarm.state.value, alarm.acknowledged_at.isoformat(), alarm_id),
     )
     asset_db.conn.commit()
+
+    audit = request.app.state.audit
+    audit.log_event(
+        user_id=user.id,
+        action="alarm_acknowledge",
+        target=alarm_id,
+        details={"severity": row["severity"], "tag_id": row["tag_id"]},
+    )
+
     return JSONResponse({"detail": "Acknowledged", "alarm_id": alarm_id})

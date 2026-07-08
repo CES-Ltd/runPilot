@@ -1,0 +1,73 @@
+syntax = "proto3";
+
+package runpilot.telemetry.v1;
+
+enum Quality {
+  QUALITY_UNSPECIFIED = 0;
+  QUALITY_GOOD = 1;
+  QUALITY_UNCERTAIN = 2;
+  QUALITY_BAD = 3;
+}
+
+message AssetContext {
+  string plant = 1;
+  string area = 2;
+  string line = 3;
+  string station = 4;
+  string equipment = 5;
+  string equipment_type = 6;
+}
+
+message EngineeringUnit {
+  string symbol = 1;
+  string name = 2;
+  double scale_factor = 3;
+  double scale_offset = 4;
+}
+
+message TelemetryPoint {
+  int64 timestamp_unix_ms = 1;
+  string tag_id = 2;
+  string device_id = 3;
+  double value = 4;
+  double raw_value = 5;
+  Quality quality = 6;
+  EngineeringUnit unit = 7;
+  string data_type = 8;
+  uint64 sequence = 9;
+  AssetContext asset_context = 10;
+}
+
+message AggregatedPoint {
+  int64 window_start_ms = 1;
+  int64 window_end_ms = 2;
+  string tag_id = 3;
+  string device_id = 4;
+  double min = 5;
+  double max = 6;
+  double mean = 7;
+  double std = 8;
+  uint64 count = 9;
+  double first = 10;
+  double last = 11;
+}
+
+message TelemetryBatch {
+  repeated TelemetryPoint points = 1;
+  string source_id = 2;
+  int64 batch_timestamp_ms = 3;
+  uint32 compression = 4;  // 0=none, 1=zstd
+}
+
+message Alert {
+  string alert_id = 1;
+  int64 timestamp_ms = 2;
+  string tag_id = 3;
+  string device_id = 4;
+  string severity = 5;  // critical, high, medium, low, info
+  string category = 6;  // process, equipment, safety, quality
+  string message = 7;
+  double trigger_value = 8;
+  double threshold = 9;
+  AssetContext asset_context = 10;
+}

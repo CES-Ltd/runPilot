@@ -1,0 +1,149 @@
+# RunPilot configuration
+# See src/runpilot/config/schema.py for full schema reference
+
+logging:
+  level: INFO
+  format: json  # "json" for production, "console" for dev
+
+# PLC device connections
+devices:
+  - id: plc-opcua-01
+    name: "Packaging Line OPC-UA"
+    driver: opcua
+    host: 192.168.1.10
+    port: 4840
+    opcua_security_policy: Basic256Sha256
+    poll_groups:
+      - name: fast
+        interval_ms: 500
+        tags:
+          - name: motor_speed
+            address: "ns=2;s=Motor.Speed"
+            data_type: float32
+            unit: rpm
+            deadband: 5.0
+          - name: motor_temp
+            address: "ns=2;s=Motor.Temperature"
+            data_type: float32
+            unit: celsius
+            deadband: 0.5
+      - name: slow
+        interval_ms: 5000
+        tags:
+          - name: energy_kwh
+            address: "ns=2;s=Energy.TotalKwh"
+            data_type: float64
+            unit: kWh
+
+  - id: plc-modbus-01
+    name: "Conveyor Modbus"
+    driver: modbus_tcp
+    host: 192.168.1.20
+    port: 502
+    byte_order: big
+    poll_groups:
+      - name: default
+        interval_ms: 1000
+        tags:
+          - name: conveyor_speed
+            address: "40001"
+            data_type: uint16
+            unit: mm/s
+            scale_factor: 0.1
+          - name: proximity_sensor
+            address: "10001"
+            data_type: bool
+
+# Output connectors
+connectors:
+  - id: mqtt-out
+    type: mqtt
+    enabled: true
+    buffer_size: 10000
+    mqtt:
+      broker: 192.168.1.100
+      port: 1883
+      topic_template: "factory/{device_id}/{tag_name}"
+      qos: 1
+
+  - id: http-webhook
+    type: http_webhook
+    enabled: false
+    http:
+      url: https://api.example.com/telemetry
+      method: POST
+      headers:
+        Authorization: "${HTTP_WEBHOOK_TOKEN}"
+      batch_size: 100
+
+# Data processing workflows
+workflows:
+  - id: temp-monitor
+    name: "Temperature Monitoring"
+    sources:
+      - "raw.plc-opcua-01.fast.motor_temp"
+    transforms:
+      - id: avg
+        type: rolling_average
+        params:
+          window_size: 10
+      - id: alert
+        type: threshold_alert
+        inputs: [avg]
+        params:
+          high_alarm: 85.0
+          high_warning: 75.0
+          low_warning: 15.0
+          sustained_duration_s: 30
+    destinations:
+      - mqtt-out
+    error_policy: skip_and_log
+
+# Pipeline settings
+pipeline:
+  nats_url: nats://nats:4222
+  batch_window_s: 1.0
+  aggregate_windows:
+    - 1m
+    - 5m
+    - 1h
+
+# AI / knowledge settings
+ai:
+  enabled: true
+  llm:
+    provider: litellm
+    model: "ollama/phi3:mini"
+    temperature: 0.1
+    max_tokens: 512
+    timeout_s: 30
+    fallback_to_cloud: true
+    cloud_provider: anthropic
+    cloud_model: "claude-haiku-4-5-20251001"
+  embedding:
+    model_name: all-MiniLM-L6-v2
+    dimensions: 384
+  anomaly:
+    zscore_threshold: 3.0
+    iqr_multiplier: 1.5
+    isolation_forest_enabled: false
+  vector_db_path: data/lancedb
+  knowledge_dir: knowledge/
+
+# Security
+security:
+  auth_enabled: true
+  session_ttl_s: 3600
+  plc_write_enabled: false
+  plc_write_rate_limit: 5
+  audit_log_path: data/audit.db
+
+# Cloud sync
+sync:
+  enabled: false
+  transport: mqtt
+  broker: cloud-broker.example.com
+  port: 8883
+  tls: true
+  sync_interval_s: 60
+  bandwidth_budget_bytes_hr: 2097152  # 2 MB/hr

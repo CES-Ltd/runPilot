@@ -1,0 +1,271 @@
+"""Pydantic v2 config schema — central config spine for RunPilot."""
+
+from __future__ import annotations
+
+from enum import Enum
+from pathlib import Path
+from typing import Any
+
+import yaml
+from pydantic import BaseModel, Field, field_validator
+
+# ── Enums ──────────────────────────────────────────────────────────
+
+
+class DriverType(str, Enum):
+    opcua = "opcua"
+    modbus_tcp = "modbus_tcp"
+    s7 = "s7"
+    ethernet_ip = "ethernet_ip"
+
+
+class ByteOrder(str, Enum):
+    big = "big"
+    little = "little"
+    big_word_swap = "big_word_swap"
+    little_word_swap = "little_word_swap"
+
+
+class ConnectorType(str, Enum):
+    mqtt = "mqtt"
+    http_webhook = "http_webhook"
+    kafka = "kafka"
+    s3 = "s3"
+
+
+class LLMProvider(str, Enum):
+    ollama = "ollama"
+    openai = "openai"
+    anthropic = "anthropic"
+    litellm = "litellm"
+
+
+class LogLevel(str, Enum):
+    debug = "DEBUG"
+    info = "INFO"
+    warning = "WARNING"
+    error = "ERROR"
+
+
+class Role(str, Enum):
+    viewer = "viewer"
+    operator = "operator"
+    engineer = "engineer"
+    admin = "admin"
+
+
+# ── Tag / device config ───────────────────────────────────────────
+
+
+class TagConfig(BaseModel):
+    name: str
+    address: str
+    data_type: str = "float32"
+    poll_interval_ms: int = Field(default=1000, ge=100)
+    deadband: float | None = None
+    deadband_percent: float | None = None
+    scale_factor: float = 1.0
+    scale_offset: float = 0.0
+    unit: str = ""
+    writable: bool = False
+
+
+class PollGroup(BaseModel):
+    name: str
+    interval_ms: int = Field(default=1000, ge=100)
+    tags: list[TagConfig]
+
+
+class DeviceConfig(BaseModel):
+    id: str
+    name: str
+    driver: DriverType
+    host: str
+    port: int
+    enabled: bool = True
+    byte_order: ByteOrder = ByteOrder.big
+    poll_groups: list[PollGroup] = Field(default_factory=list)
+    opcua_security_policy: str | None = None
+    opcua_certificate: str | None = None
+    extra: dict[str, Any] = Field(default_factory=dict)
+
+
+# ── Connector config ──────────────────────────────────────────────
+
+
+class MQTTConnectorConfig(BaseModel):
+    broker: str = "localhost"
+    port: int = 1883
+    topic_template: str = "runpilot/{device_id}/{tag_name}"
+    qos: int = Field(default=1, ge=0, le=2)
+    username: str | None = None
+    password: str | None = None
+    tls: bool = False
+
+
+class HTTPConnectorConfig(BaseModel):
+    url: str
+    method: str = "POST"
+    headers: dict[str, str] = Field(default_factory=dict)
+    batch_size: int = 100
+    timeout_s: float = 10.0
+
+
+class ConnectorConfig(BaseModel):
+    id: str
+    type: ConnectorType
+    enabled: bool = True
+    buffer_size: int = 10000
+    mqtt: MQTTConnectorConfig | None = None
+    http: HTTPConnectorConfig | None = None
+
+
+# ── Workflow config ───────────────────────────────────────────────
+
+
+class WorkflowTransformConfig(BaseModel):
+    id: str
+    type: str
+    params: dict[str, Any] = Field(default_factory=dict)
+    inputs: list[str] = Field(default_factory=list)
+
+
+class WorkflowConfig(BaseModel):
+    id: str
+    name: str
+    enabled: bool = True
+    sources: list[str] = Field(default_factory=list)
+    transforms: list[WorkflowTransformConfig] = Field(default_factory=list)
+    destinations: list[str] = Field(default_factory=list)
+    error_policy: str = "skip_and_log"
+
+
+# ── AI config ─────────────────────────────────────────────────────
+
+
+class LLMConfig(BaseModel):
+    provider: LLMProvider = LLMProvider.litellm
+    model: str = "phi3:mini"
+    temperature: float = 0.1
+    max_tokens: int = 512
+    timeout_s: float = 30.0
+    fallback_to_cloud: bool = True
+    cloud_provider: LLMProvider | None = None
+    cloud_model: str | None = None
+
+
+class EmbeddingConfig(BaseModel):
+    model_name: str = "all-MiniLM-L6-v2"
+    dimensions: int = 384
+    batch_size: int = 32
+
+
+class AnomalyConfig(BaseModel):
+    zscore_threshold: float = 3.0
+    iqr_multiplier: float = 1.5
+    rate_of_change_threshold: float | None = None
+    isolation_forest_enabled: bool = False
+    isolation_forest_interval_s: int = 300
+
+
+class AIConfig(BaseModel):
+    enabled: bool = True
+    llm: LLMConfig = Field(default_factory=LLMConfig)
+    embedding: EmbeddingConfig = Field(default_factory=EmbeddingConfig)
+    anomaly: AnomalyConfig = Field(default_factory=AnomalyConfig)
+    vector_db_path: str = "data/lancedb"
+    knowledge_dir: str = "knowledge/"
+    idle_unload_s: int = 300
+
+
+# ── Security config ──────────────────────────────────────────────
+
+
+class SecurityConfig(BaseModel):
+    auth_enabled: bool = True
+    session_ttl_s: int = 3600
+    tls_cert: str | None = None
+    tls_key: str | None = None
+    audit_log_path: str = "data/audit.db"
+    plc_write_enabled: bool = False
+    plc_write_rate_limit: int = Field(
+        default=5, description="Max writes/min/tag"
+    )
+
+
+# ── Cloud sync config ────────────────────────────────────────────
+
+
+class SyncConfig(BaseModel):
+    enabled: bool = False
+    transport: str = "mqtt"
+    broker: str = ""
+    port: int = 8883
+    tls: bool = True
+    sync_interval_s: int = 60
+    queue_max_bytes: int = 1_073_741_824  # 1GB
+    bandwidth_budget_bytes_hr: int = 2_097_152  # 2MB/hr
+
+
+# ── Pipeline config ──────────────────────────────────────────────
+
+
+class PipelineConfig(BaseModel):
+    nats_url: str = "nats://localhost:4222"
+    batch_window_s: float = 1.0
+    aggregate_windows: list[str] = Field(default_factory=lambda: ["1m", "5m", "1h"])
+
+
+# ── Logging config ───────────────────────────────────────────────
+
+
+class LoggingConfig(BaseModel):
+    level: LogLevel = LogLevel.info
+    format: str = "json"
+    file: str | None = None
+
+
+# ── Top-level config ─────────────────────────────────────────────
+
+
+class RunPilotConfig(BaseModel):
+    """Root config — everything validated at startup."""
+
+    devices: list[DeviceConfig] = Field(default_factory=list)
+    connectors: list[ConnectorConfig] = Field(default_factory=list)
+    workflows: list[WorkflowConfig] = Field(default_factory=list)
+    pipeline: PipelineConfig = Field(default_factory=PipelineConfig)
+    ai: AIConfig = Field(default_factory=AIConfig)
+    security: SecurityConfig = Field(default_factory=SecurityConfig)
+    sync: SyncConfig = Field(default_factory=SyncConfig)
+    logging: LoggingConfig = Field(default_factory=LoggingConfig)
+
+    @field_validator("devices")
+    @classmethod
+    def unique_device_ids(cls, v: list[DeviceConfig]) -> list[DeviceConfig]:
+        ids = [d.id for d in v]
+        dupes = [i for i in ids if ids.count(i) > 1]
+        if dupes:
+            raise ValueError(f"Duplicate device ids: {set(dupes)}")
+        return v
+
+    @field_validator("connectors")
+    @classmethod
+    def unique_connector_ids(cls, v: list[ConnectorConfig]) -> list[ConnectorConfig]:
+        ids = [c.id for c in v]
+        dupes = [i for i in ids if ids.count(i) > 1]
+        if dupes:
+            raise ValueError(f"Duplicate connector ids: {set(dupes)}")
+        return v
+
+
+def load_config(path: str | Path) -> RunPilotConfig:
+    """Load and validate config from YAML file."""
+    path = Path(path)
+    if not path.exists():
+        raise FileNotFoundError(f"Config file not found: {path}")
+    with open(path) as f:
+        raw = yaml.safe_load(f)
+    if raw is None:
+        raw = {}
+    return RunPilotConfig.model_validate(raw)

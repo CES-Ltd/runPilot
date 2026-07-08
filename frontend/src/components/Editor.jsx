@@ -25,7 +25,7 @@ import StatusBar from './StatusBar.jsx';
 let counter = 0;
 const fresh = (prefix) => `${prefix}_${++counter}`;
 
-function EditorInner({ workflowId, readOnly, onBack }) {
+function EditorInner({ workflowId, draft, readOnly, onBack }) {
   const [nodes, setNodes] = useState([]);
   const [edges, setEdges] = useState([]);
   const [meta, setMeta] = useState({
@@ -61,6 +61,18 @@ function EditorInner({ workflowId, readOnly, onBack }) {
           enabled: wf.config.enabled,
           error_policy: wf.config.error_policy,
           locked: true,
+        });
+      } else if (draft?.config) {
+        // AI-generated draft — review on the canvas, nothing saved yet
+        const graph = configToGraph(draft.config, draft.ui || {});
+        setNodes(graph.nodes);
+        setEdges(graph.edges);
+        setMeta({
+          id: draft.config.id,
+          name: draft.config.name,
+          enabled: draft.config.enabled ?? true,
+          error_policy: draft.config.error_policy || 'skip_and_log',
+          locked: false,
         });
       }
     })().catch((e) => showToast(String(e.message)));

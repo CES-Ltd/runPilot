@@ -13,6 +13,16 @@ function Field({ spec, value, onChange }) {
       </select>
     );
   }
+  if (spec.type === 'text') {
+    return (
+      <textarea
+        rows={2}
+        placeholder={spec.description || ''}
+        value={v}
+        onChange={(e) => onChange(e.target.value)}
+      />
+    );
+  }
   if (spec.type === 'dict') {
     return (
       <textarea

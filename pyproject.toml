@@ -27,6 +27,11 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+streams = [
+    "aiokafka>=0.11",
+    "azure-eventhub>=5.11",
+    "boto3>=1.34",
+]
 ai = [
     "litellm>=1.40",
     "lancedb>=0.9",

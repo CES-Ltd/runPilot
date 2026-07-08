@@ -150,6 +150,35 @@ connectors:
         Authorization: "${HTTP_WEBHOOK_TOKEN}"
       batch_size: 100
 
+  # ── Stream sinks (need: pip install 'runpilot[streams]') ──────────
+  #
+  # - id: kafka-out                # Kafka / Confluent / MSK / Redpanda —
+  #   type: kafka                  # also Azure Event Hubs' Kafka endpoint
+  #   enabled: false
+  #   kafka:
+  #     bootstrap_servers: broker1:9092
+  #     topic: factory-telemetry
+  #     # managed clusters typically need:
+  #     # security_protocol: SASL_SSL
+  #     # sasl_mechanism: PLAIN
+  #     # sasl_username: $ConnectionString    # (Event Hubs convention)
+  #     # sasl_password: "${KAFKA_SASL_PASSWORD}"
+  #
+  # - id: eventhub-out             # Azure Event Hubs (native AMQP)
+  #   type: azure_eventhub
+  #   enabled: false
+  #   eventhub:
+  #     connection_string: "${EVENTHUB_CONNECTION_STRING}"
+  #     event_hub: factory-telemetry
+  #
+  # - id: kinesis-out              # AWS Kinesis Data Streams
+  #   type: kinesis                # creds via standard boto3 chain
+  #   enabled: false
+  #   kinesis:
+  #     stream_name: factory-telemetry
+  #     region: eu-central-1
+  #     partition_key_field: tag_id
+
 # Data processing workflows
 # sources are "{device_id}.{tag_name}"; transform types must exist in
 # TRANSFORM_REGISTRY (see /api/workflows/transforms)

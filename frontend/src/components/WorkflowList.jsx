@@ -4,6 +4,26 @@ import { api } from '../api.js';
 export default function WorkflowList({ onOpen, readOnly }) {
   const [workflows, setWorkflows] = useState(null);
   const [error, setError] = useState(null);
+  const [genOpen, setGenOpen] = useState(false);
+  const [genPrompt, setGenPrompt] = useState('');
+  const [genBusy, setGenBusy] = useState(false);
+  const [genError, setGenError] = useState(null);
+
+  async function generate() {
+    setGenBusy(true);
+    setGenError(null);
+    try {
+      const draft = await api('/api/ai/generate-workflow', {
+        method: 'POST',
+        body: { prompt: genPrompt },
+      });
+      onOpen(null, draft);
+    } catch (e) {
+      setGenError(String(e.message));
+    } finally {
+      setGenBusy(false);
+    }
+  }
 
   async function load() {
     try {
@@ -41,11 +61,38 @@ export default function WorkflowList({ onOpen, readOnly }) {
         <span className="micro">{workflows.length} configured</span>
         <span style={{ flex: 1 }} />
         {!readOnly && (
-          <button className="primary" onClick={() => onOpen(null)}>
-            + New workflow
-          </button>
+          <>
+            <button onClick={() => setGenOpen(!genOpen)}>
+              ✨ Generate with AI
+            </button>
+            <button className="primary" onClick={() => onOpen(null)}>
+              + New workflow
+            </button>
+          </>
         )}
       </div>
+      {genOpen && !readOnly && (
+        <div className="gen-box">
+          <textarea
+            rows={2}
+            autoFocus
+            placeholder="Describe the workflow… e.g. “smooth motor_temp, alert above 90C, and stream everything to kafka”"
+            value={genPrompt}
+            onChange={(e) => setGenPrompt(e.target.value)}
+          />
+          <div className="gen-actions">
+            {genError && <span className="login-error">{genError}</span>}
+            <span style={{ flex: 1 }} />
+            <button
+              className="primary"
+              disabled={genBusy || !genPrompt.trim()}
+              onClick={generate}
+            >
+              {genBusy ? 'Designing…' : 'Draft workflow'}
+            </button>
+          </div>
+        </div>
+      )}
       {workflows.length === 0 && (
         <div className="micro">
           no workflows yet — build one from device tags, transforms, and

@@ -66,11 +66,31 @@ examples in [config/runpilot.yaml](config/runpilot.yaml).
 ## Visual workflow builder
 
 The web UI edits `WorkflowConfig` graphs on a React Flow canvas: sources are
-device tags, transforms come from `TRANSFORM_REGISTRY` (rolling average,
-threshold check, deadband, unit convert, …), destinations are connectors.
-Deploy validates (unknown transforms, cycles, unknown destinations) and
-hot-reloads the runner; threshold breaches create deduplicated alarms.
-Workflows persist in SQLite; the YAML `workflows:` section seeds first boot.
+device tags, transforms come from `TRANSFORM_REGISTRY`, destinations are
+connectors or PLC write-back nodes. Deploy validates (unknown transforms,
+cycles, unknown destinations, write permissions) and hot-reloads the runner;
+threshold breaches create deduplicated alarms. Workflows persist in SQLite;
+the YAML `workflows:` section seeds first boot.
+
+- **AI nodes**: `anomaly_detect` (statistical z-score/IQR per tag) and
+  `ai_analyze` (cooldown-gated LLM analysis of batch stats, optionally
+  raised as an info alarm).
+- **Code node**: `expression` — safe Python expressions (simpleeval) to
+  rewrite values and filter readings, e.g. `value * 1.8 + 32`.
+- **PLC write-back**: `plc:{device}.{tag}` destinations, off by default —
+  require `security.plc_write_enabled` + `plc_write_from_workflows`, a
+  `writable` tag, deployer with the `plc_write` permission, and every write
+  runs through WriteGuard's rate limit + audit.
+- **Generate with AI**: describe the workflow in a sentence; the copilot
+  drafts a validated graph onto the canvas for review before deploy.
+
+## Output streams
+
+MQTT and HTTP webhooks in core; `pip install 'runpilot[streams]'` adds
+**Kafka** (also covers Azure Event Hubs' Kafka endpoint, Confluent, MSK,
+Redpanda), **Azure Event Hubs** (native), and **AWS Kinesis** — all behind
+the same store-and-forward buffering. See commented examples in
+[config/runpilot.yaml](config/runpilot.yaml).
 
 ## AI agent (edge runtime)
 
@@ -100,7 +120,10 @@ turns statistical anomalies into info-level alarms.
 | Frontend | `frontend/` | React Flow workflow builder (Vite → static bundle) |
 | Edge | `src/runpilot/edge/` | Bandwidth governor, retention, watchdog, HW profiles |
 | Sync | `src/runpilot/sync/` | Store-and-forward queue, delta sync, backup/restore |
-| Connectors | `src/runpilot/connectors/` | MQTT, HTTP push, ring buffer + WAL |
+| Connectors | `src/runpilot/connectors/` | MQTT, HTTP, Kafka, Event Hubs, Kinesis; ring buffer + WAL |
+
+See [docs/ROADMAP.md](docs/ROADMAP.md) for the Industry 5.0 accelerator
+positioning and the phased roadmap.
 
 ## Docker
 

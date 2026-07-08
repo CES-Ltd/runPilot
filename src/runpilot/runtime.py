@@ -14,8 +14,9 @@ import uvicorn
 
 from runpilot.api.app import create_app
 from runpilot.api.live import LiveFeed
-from runpilot.config.schema import ConnectorType, RunPilotConfig
+from runpilot.config.schema import RunPilotConfig
 from runpilot.connectors.manager import ConnectorManager
+from runpilot.connectors.registry import make_connector
 from runpilot.db.sqlite import AssetDB
 from runpilot.db.timeseries import TimeSeriesDB
 from runpilot.drivers.manager import DriverManager
@@ -24,6 +25,7 @@ from runpilot.pipeline.orchestrator import PipelineOrchestrator
 from runpilot.pipeline.recorder import Recorder
 from runpilot.security.audit import AuditLog
 from runpilot.security.auth import AuthDB
+from runpilot.security.write_guard import WriteGuard
 from runpilot.workflow.runner import WorkflowRunner
 
 log = structlog.get_logger()
@@ -37,16 +39,12 @@ def build_connectors(config: RunPilotConfig) -> dict[str, ConnectorManager]:
     for c in config.connectors:
         if not c.enabled:
             continue
-        if c.type == ConnectorType.mqtt and c.mqtt:
-            from runpilot.connectors.mqtt import MQTTConnector
-
-            conn = MQTTConnector(c.id, c.mqtt)
-        elif c.type == ConnectorType.http_webhook and c.http:
-            from runpilot.connectors.http import HTTPConnector
-
-            conn = HTTPConnector(c.id, c.http)
-        else:
-            log.warning("connector_not_implemented", id=c.id, type=c.type.value)
+        try:
+            conn = make_connector(c)
+        except (NotImplementedError, RuntimeError) as exc:
+            # one bad output must not stop edge data collection; the pip
+            # hint / reason lands in the logs
+            log.error("connector_unavailable", id=c.id, error=str(exc))
             continue
         managers[c.id] = ConnectorManager(conn, buffer_size=c.buffer_size)
     return managers
@@ -104,12 +102,26 @@ async def run(
     for mgr in connectors.values():
         await mgr.start()
 
-    runner = WorkflowRunner(
-        bus, asset_db, connectors, batch_window_s=config.pipeline.batch_window_s
-    )
-    await runner.start(seed=config.workflows)
+    llm = None
+    if config.ai.enabled:
+        from runpilot.ai.llm.provider import LLMService
+
+        llm = LLMService(config.ai)
+    write_guard = WriteGuard(config.security, audit)
 
     manager = DriverManager(config)
+
+    runner = WorkflowRunner(
+        bus,
+        asset_db,
+        connectors,
+        batch_window_s=config.pipeline.batch_window_s,
+        services={"llm": llm} if llm else {},
+        config=config,
+        driver_manager=manager,
+        write_guard=write_guard,
+    )
+    await runner.start(seed=config.workflows)
     manager.add_callback(lambda r: bus.publish_reading("raw", r))
     await manager.start()
 
@@ -123,6 +135,8 @@ async def run(
         connectors=connectors,
         driver_manager=manager,
         runner=runner,
+        llm=llm,
+        write_guard=write_guard,
     )
     advisor = None
     if config.ai.enabled and config.ai.agent.proactive_advisories and app.state.llm:

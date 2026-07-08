@@ -99,6 +99,132 @@ async def confirm_action(request: Request, action_id: str) -> JSONResponse:
     return JSONResponse({"detail": detail}, status_code=status)
 
 
+_GENERATE_SYSTEM = """You design data workflows for RunPilot, an edge SCADA \
+platform. Given a request, output ONLY a JSON object (no prose, no fences) \
+matching this schema:
+
+{{"id": "<kebab-case-id>", "name": "<human name>", "enabled": true,
+  "sources": ["<device_id>.<tag_name>", ...],
+  "transforms": [{{"id": "<short id>", "type": "<type>",
+                   "params": {{...}}, "inputs": ["<other transform id>"]}}],
+  "destinations": ["<connector id>", ...],
+  "error_policy": "skip_and_log"}}
+
+Rules:
+- sources must come from AVAILABLE TAGS; destinations from AVAILABLE \
+DESTINATIONS (omit destinations if none fit — alarms persist regardless).
+- transforms with empty "inputs" read from all sources.
+- Only use transform types from the catalog, with their documented params.
+- Prefer simple chains; add threshold_check or anomaly_detect when the \
+request mentions alerts/monitoring.
+
+AVAILABLE TAGS:
+{tags}
+
+TRANSFORM CATALOG:
+{transforms}
+
+AVAILABLE DESTINATIONS:
+{destinations}"""
+
+
+def _generation_context(request: Request) -> dict[str, str]:
+    from runpilot.workflow.transforms import TRANSFORM_SCHEMAS
+
+    config = request.app.state.config
+    tags = [
+        f"- {d.id}.{t.name} ({t.data_type}"
+        + (f", {t.unit}" if t.unit else "")
+        + (", writable" if t.writable else "")
+        + ")"
+        for d in config.devices
+        for g in d.poll_groups
+        for t in g.tags
+    ]
+    transforms = [
+        f"- {name}: {s['description']} | params: "
+        + (", ".join(
+            f"{p['name']} ({p.get('type', 'string')})" for p in s["params"]
+        ) or "none")
+        for name, s in TRANSFORM_SCHEMAS.items()
+    ]
+    dests = [f"- {c.id} ({c.type.value})" for c in config.connectors]
+    if config.security.plc_write_from_workflows:
+        dests += [
+            f"- plc:{d.id}.{t.name} (writes to PLC tag)"
+            for d in config.devices
+            for g in d.poll_groups
+            for t in g.tags
+            if t.writable
+        ]
+    return {
+        "tags": "\n".join(tags) or "(none configured)",
+        "transforms": "\n".join(transforms),
+        "destinations": "\n".join(dests) or "(none — omit destinations)",
+    }
+
+
+def _extract_json(text: str) -> dict:
+    import json as _json
+
+    start, end = text.find("{"), text.rfind("}")
+    if start < 0 or end <= start:
+        raise ValueError("no JSON object in response")
+    return _json.loads(text[start : end + 1])
+
+
+@router.post(
+    "/generate-workflow",
+    dependencies=[Depends(require_permission(Permission.manage_workflows))],
+)
+async def generate_workflow(request: Request) -> JSONResponse:
+    """Prompt → draft WorkflowConfig for the canvas. Nothing is saved —
+    the user reviews and deploys from the editor."""
+    from runpilot.api.routes.workflows import _validate
+    from runpilot.config.schema import WorkflowConfig
+
+    llm = getattr(request.app.state, "llm", None)
+    if llm is None:
+        return JSONResponse({"detail": "AI agent disabled"}, status_code=503)
+    body = await request.json()
+    prompt = str(body.get("prompt", "")).strip()
+    if not prompt:
+        return JSONResponse({"detail": "prompt required"}, status_code=400)
+
+    system = _GENERATE_SYSTEM.format(**_generation_context(request))
+    messages = [
+        {"role": "system", "content": system},
+        {"role": "user", "content": prompt},
+    ]
+    last_error = "unknown"
+    for _ in range(2):  # one retry with validation feedback
+        result = await llm.chat(messages, max_tokens=2048)
+        if result.degraded:
+            return JSONResponse(
+                {"detail": "No LLM reachable — workflow generation needs "
+                           "a cloud key or local model"},
+                status_code=503,
+            )
+        try:
+            cfg = WorkflowConfig.model_validate(_extract_json(result.content))
+            error = _validate(cfg, request)
+            if error:
+                raise ValueError(error)
+            return JSONResponse({"config": cfg.model_dump(), "ui": {}})
+        except Exception as e:
+            last_error = str(e)
+            messages.append({"role": "assistant", "content": result.content})
+            messages.append({
+                "role": "user",
+                "content": f"That workflow is invalid: {last_error}. "
+                           "Return corrected JSON only.",
+            })
+    return JSONResponse(
+        {"detail": f"Could not generate a valid workflow: {last_error}"},
+        status_code=422,
+    )
+
+
 @router.get(
     "/skills",
     dependencies=[Depends(require_permission(Permission.view_data))],

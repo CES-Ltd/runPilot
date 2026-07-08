@@ -9,7 +9,7 @@ from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 
 from runpilot.config.schema import WorkflowConfig
-from runpilot.security.rbac import Permission, require_permission
+from runpilot.security.rbac import Permission, check_permission, require_permission
 from runpilot.workflow.engine import WorkflowEngine
 from runpilot.workflow.transforms import TRANSFORM_REGISTRY, TRANSFORM_SCHEMAS
 
@@ -69,6 +69,31 @@ async def get_workflow(request: Request, workflow_id: str) -> JSONResponse:
     return JSONResponse(_shape(cfg, ui, _runner(request)))
 
 
+def _validate_plc_dest(dest: str, request: Request) -> str | None:
+    config = request.app.state.config
+    if not config.security.plc_write_from_workflows:
+        return (
+            "PLC writes from workflows are disabled "
+            "(security.plc_write_from_workflows)"
+        )
+    if not check_permission(request.state.user, Permission.plc_write):
+        return f"Deploying {dest!r} requires the plc_write permission"
+    target = dest.removeprefix("plc:")
+    device_id, _, tag_name = target.partition(".")
+    device = next((d for d in config.devices if d.id == device_id), None)
+    if device is None:
+        return f"Unknown device in destination {dest!r}"
+    tag = next(
+        (t for g in device.poll_groups for t in g.tags if t.name == tag_name),
+        None,
+    )
+    if tag is None:
+        return f"Unknown tag in destination {dest!r}"
+    if not tag.writable:
+        return f"Tag {target!r} is not marked writable"
+    return None
+
+
 def _validate(cfg: WorkflowConfig, request: Request) -> str | None:
     """Return an error message, or None if the workflow is deployable."""
     unknown = sorted({t.type for t in cfg.transforms} - set(TRANSFORM_REGISTRY))
@@ -87,9 +112,13 @@ def _validate(cfg: WorkflowConfig, request: Request) -> str | None:
     known_dest = set(getattr(request.app.state, "connectors", {}) or {}) | {
         c.id for c in request.app.state.config.connectors
     }
-    bad_dest = sorted(set(cfg.destinations) - known_dest)
-    if bad_dest:
-        return f"Unknown destinations: {', '.join(bad_dest)}"
+    for dest in cfg.destinations:
+        if dest.startswith("plc:"):
+            error = _validate_plc_dest(dest, request)
+            if error:
+                return error
+        elif dest not in known_dest:
+            return f"Unknown destination: {dest}"
     return None
 
 

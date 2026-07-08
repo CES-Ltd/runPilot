@@ -52,9 +52,23 @@ export default function Palette({ palette, transforms }) {
           payload={{ kind: 'destination', connector: c.id }}
         />
       ))}
-      {/* ponytail: PLC-write destination intentionally absent — needs a
-          machine-identity policy for WriteGuard before it can exist */}
-      <Item kindClass="dst" label="plc write (soon)" disabled payload={{}} />
+      {(palette?.devices || []).flatMap((d) =>
+        d.tags
+          .filter((t) => t.writable)
+          .map((t) => (
+            <Item
+              key={`plc:${d.id}.${t.name}`}
+              kindClass="dst"
+              label={`plc → ${d.id}.${t.name}`}
+              title="writes workflow output to this PLC tag (gated by
+security.plc_write_from_workflows + WriteGuard)"
+              payload={{
+                kind: 'destination',
+                connector: `plc:${d.id}.${t.name}`,
+              }}
+            />
+          )),
+      )}
     </div>
   );
 }

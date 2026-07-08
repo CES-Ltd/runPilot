@@ -47,6 +47,8 @@ class ConnectorType(str, Enum):
     mqtt = "mqtt"
     http_webhook = "http_webhook"
     kafka = "kafka"
+    azure_eventhub = "azure_eventhub"
+    kinesis = "kinesis"
     s3 = "s3"
 
 
@@ -138,6 +140,29 @@ class HTTPConnectorConfig(BaseModel):
     timeout_s: float = 10.0
 
 
+class KafkaConnectorConfig(BaseModel):
+    bootstrap_servers: str = "localhost:9092"
+    topic: str = "runpilot-telemetry"
+    # SASL_SSL + PLAIN also covers Azure Event Hubs' Kafka endpoint and
+    # most managed Kafka (Confluent, MSK, Redpanda)
+    security_protocol: str = "PLAINTEXT"
+    sasl_mechanism: str | None = None
+    sasl_username: str | None = None
+    sasl_password: SecretStr | None = None
+
+
+class EventHubConnectorConfig(BaseModel):
+    connection_string: SecretStr
+    event_hub: str
+
+
+class KinesisConnectorConfig(BaseModel):
+    stream_name: str
+    region: str = "us-east-1"
+    partition_key_field: str = "tag_id"
+    # AWS credentials come from the standard boto3 chain (env/instance role)
+
+
 class ConnectorConfig(BaseModel):
     id: str
     type: ConnectorType
@@ -145,17 +170,23 @@ class ConnectorConfig(BaseModel):
     buffer_size: int = 10000
     mqtt: MQTTConnectorConfig | None = None
     http: HTTPConnectorConfig | None = None
+    kafka: KafkaConnectorConfig | None = None
+    eventhub: EventHubConnectorConfig | None = None
+    kinesis: KinesisConnectorConfig | None = None
 
     @model_validator(mode="after")
     def sub_config_matches_type(self) -> ConnectorConfig:
         mapping = {
-            ConnectorType.mqtt: self.mqtt,
-            ConnectorType.http_webhook: self.http,
+            ConnectorType.mqtt: ("mqtt", self.mqtt),
+            ConnectorType.http_webhook: ("http", self.http),
+            ConnectorType.kafka: ("kafka", self.kafka),
+            ConnectorType.azure_eventhub: ("eventhub", self.eventhub),
+            ConnectorType.kinesis: ("kinesis", self.kinesis),
         }
-        if self.type in mapping and mapping[self.type] is None:
+        if self.type in mapping and mapping[self.type][1] is None:
             raise ValueError(
                 f"Connector type={self.type.value} "
-                f"requires {self.type.value} config"
+                f"requires a {mapping[self.type][0]} config block"
             )
         return self
 
@@ -246,6 +277,11 @@ class SecurityConfig(BaseModel):
         return self
     audit_log_path: str = "data/audit.db"
     plc_write_enabled: bool = False
+    plc_write_from_workflows: bool = Field(
+        default=False,
+        description="Allow deployed workflows to write PLC tags "
+                    "(plc:{device}.{tag} destinations)",
+    )
     plc_write_rate_limit: int = Field(
         default=5, description="Max writes/min/tag"
     )

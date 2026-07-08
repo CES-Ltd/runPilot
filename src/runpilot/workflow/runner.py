@@ -28,6 +28,21 @@ _log = structlog.get_logger()
 _VALID_SEVERITIES = {"critical", "high", "medium", "low", "info"}
 
 
+def _service_user() -> Any:
+    """Machine identity for workflow-initiated PLC writes. Admin role so
+    WriteGuard's RBAC gate passes — the human gate already happened at
+    deploy time (deployer needed plc_write); the kill-switches and rate
+    limit still apply per write, and every attempt is audited as user 0."""
+    from runpilot.config.schema import Role
+    from runpilot.security.auth import User
+
+    return User(id=0, username="workflow-runner", role=Role.admin,
+                created_at="")
+
+
+_SERVICE_USER = _service_user()
+
+
 @dataclass
 class _Slot:
     engine: WorkflowEngine
@@ -63,11 +78,19 @@ class WorkflowRunner:
         asset_db: AssetDB,
         connectors: dict[str, Any],
         batch_window_s: float = 1.0,
+        services: dict[str, Any] | None = None,
+        config: Any = None,  # RunPilotConfig — needed for plc: destinations
+        driver_manager: Any = None,
+        write_guard: Any = None,
     ) -> None:
         self._bus = bus
         self._asset_db = asset_db
         self._connectors = connectors
         self._window = batch_window_s
+        self._services = services or {}
+        self._config = config
+        self._driver_manager = driver_manager
+        self._write_guard = write_guard
         self._slots: dict[str, _Slot] = {}
 
     async def start(self, seed: list[WorkflowConfig] | None = None) -> None:
@@ -101,7 +124,7 @@ class WorkflowRunner:
         if not cfg.enabled:
             return
         try:
-            slot = _Slot(engine=WorkflowEngine(cfg))
+            slot = _Slot(engine=WorkflowEngine(cfg, services=self._services))
         except ValueError:
             _log.exception("workflow.invalid", workflow_id=cfg.id)
             return
@@ -157,9 +180,71 @@ class WorkflowRunner:
             slot.status["readings_out"] += len(out)
             self._persist_alarms(cfg, slot, out)
             for dest in cfg.destinations:
+                if dest.startswith("plc:"):
+                    await self._write_plc(cfg, slot, dest, out)
+                    continue
                 mgr = self._connectors.get(dest)
                 if mgr:
                     await mgr.push(out)
+
+    async def _write_plc(
+        self,
+        cfg: WorkflowConfig,
+        slot: _Slot,
+        dest: str,
+        readings: list[dict[str, Any]],
+    ) -> None:
+        """Write output values to a PLC tag — every gate re-checked at runtime.
+
+        Deploy-time validation already required plc_write RBAC on the
+        deployer, a writable tag, and the plc_write_from_workflows flag;
+        here the kill-switches and WriteGuard rate limit apply per write.
+        """
+        if (
+            self._config is None
+            or self._driver_manager is None
+            or self._write_guard is None
+            or not self._config.security.plc_write_enabled
+            or not self._config.security.plc_write_from_workflows
+        ):
+            slot.status["last_error"] = f"plc write blocked for {dest}"
+            return
+        target = dest.removeprefix("plc:")
+        device_id, _, tag_name = target.partition(".")
+        device = next(
+            (d for d in self._config.devices if d.id == device_id), None
+        )
+        tag = next(
+            (
+                t
+                for g in (device.poll_groups if device else [])
+                for t in g.tags
+                if t.name == tag_name
+            ),
+            None,
+        )
+        driver = self._driver_manager.get_driver(device_id)
+        if tag is None or driver is None:
+            slot.status["last_error"] = f"plc target unavailable: {target}"
+            return
+        for r in readings:
+            value = r.get("value")
+            if value is None or r.get("quality") == "bad":
+                continue
+            try:
+                # rate-limits + audits under the workflow service identity
+                self._write_guard.authorize_write(_SERVICE_USER, tag, target)
+                await driver.write_tag(tag_name, value)
+                slot.status["plc_writes"] = slot.status.get("plc_writes", 0) + 1
+            except PermissionError:
+                # rate limit hit — drop the rest of this batch, not an error
+                break
+            except Exception as exc:
+                slot.status["last_error"] = f"plc write failed: {exc}"
+                _log.exception(
+                    "workflow.plc_write_error", workflow_id=cfg.id, dest=dest
+                )
+                break
 
     def _persist_alarms(
         self, cfg: WorkflowConfig, slot: _Slot, readings: list[dict[str, Any]]

@@ -34,6 +34,8 @@ def create_app(
     connectors: dict[str, Any] | None = None,
     driver_manager: Any = None,
     runner: Any = None,
+    llm: Any = None,
+    write_guard: Any = None,
 ) -> FastAPI:
     app = FastAPI(title="RunPilot", version="0.1.0")
 
@@ -62,14 +64,14 @@ def create_app(
         from runpilot.ai.rag.retriever import RAGRetriever
         from runpilot.security.write_guard import WriteGuard
 
-        app.state.llm = LLMService(config.ai)
+        app.state.llm = llm or LLMService(config.ai)
         app.state.retriever = RAGRetriever(config.ai.embedding)
         app.state.skills = SkillLibrary(config.ai.knowledge_dir)
         app.state.tool_registry = build_registry()
         app.state.pending_actions = PendingActions(
             ttl_s=config.ai.agent.pending_action_ttl_s
         )
-        app.state.write_guard = WriteGuard(config.security, audit)
+        app.state.write_guard = write_guard or WriteGuard(config.security, audit)
 
     app.add_middleware(
         CORSMiddleware,

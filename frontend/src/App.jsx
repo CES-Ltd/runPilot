@@ -41,11 +41,12 @@ export default function App() {
       {view.name === 'list' ? (
         <WorkflowList
           readOnly={readOnly}
-          onOpen={(id) => setView({ name: 'editor', id })}
+          onOpen={(id, draft) => setView({ name: 'editor', id, draft })}
         />
       ) : (
         <Editor
           workflowId={view.id}
+          draft={view.draft}
           readOnly={readOnly}
           onBack={() => setView({ name: 'list' })}
         />

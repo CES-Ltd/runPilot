@@ -15,8 +15,14 @@ log = structlog.get_logger()
 
 
 class WorkflowEngine:
-    def __init__(self, config: WorkflowConfig) -> None:
+    def __init__(
+        self,
+        config: WorkflowConfig,
+        services: dict[str, Any] | None = None,
+    ) -> None:
         self._config = config
+        # shared runtime services (e.g. "llm") that transforms may use
+        self._services = services or {}
         self._order: list[str] = []
         self._graph: dict[str, list[str]] = {}
         self._transform_states: dict[str, dict[str, Any]] = defaultdict(dict)
@@ -80,6 +86,7 @@ class WorkflowEngine:
 
             params = dict(tcfg.params)
             params.setdefault("_state", self._transform_states[tid])
+            params.setdefault("_services", self._services)
 
             try:
                 result = await fn(input_data, params)

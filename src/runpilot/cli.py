@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import signal
 import sys
 
 import click
@@ -47,11 +48,12 @@ def start(config: str) -> None:
 
     async def _run() -> None:
         log.info("runpilot.started")
-        # ponytail: placeholder — services wired in Stories 2-10
-        try:
-            await asyncio.Event().wait()
-        except asyncio.CancelledError:
-            log.info("runpilot.shutdown")
+        loop = asyncio.get_running_loop()
+        stop = asyncio.Event()
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            loop.add_signal_handler(sig, stop.set)
+        await stop.wait()
+        log.info("runpilot.shutdown")
 
     try:
         asyncio.run(_run())

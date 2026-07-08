@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import secrets
 import sqlite3
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import bcrypt
 
 from runpilot.config.schema import Role
+
+_DUMMY_HASH = bcrypt.hashpw(b"dummy", bcrypt.gensalt())
 
 
 @dataclass
@@ -57,6 +60,7 @@ class AuthDB:
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.executescript(_SCHEMA)
         self._conn.commit()
+        os.chmod(self.db_path, 0o600)
 
     @property
     def conn(self) -> sqlite3.Connection:
@@ -70,9 +74,15 @@ class AuthDB:
             self._conn.close()
             self._conn = None
 
+    @staticmethod
+    def _validate_password(password: str) -> None:
+        if len(password) < 12:
+            raise ValueError("Password must be at least 12 characters")
+
     def create_user(
         self, username: str, password: str, role: Role = Role.viewer
     ) -> User:
+        self._validate_password(password)
         pw_hash = bcrypt.hashpw(
             password.encode(), bcrypt.gensalt()
         ).decode()
@@ -97,6 +107,7 @@ class AuthDB:
             "SELECT * FROM users WHERE username = ?", (username,)
         ).fetchone()
         if not row:
+            bcrypt.checkpw(password.encode(), _DUMMY_HASH)
             return None
         if not bcrypt.checkpw(password.encode(), row["password_hash"].encode()):
             return None
@@ -148,35 +159,33 @@ class AuthDB:
         self.conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
         self.conn.commit()
 
+    @staticmethod
+    def _hash_token(token: str) -> str:
+        return hashlib.sha256(token.encode()).hexdigest()
+
     def create_session(self, user_id: int) -> str:
         token = secrets.token_urlsafe(32)
         now = datetime.now(timezone.utc)
-        expires = datetime(
-            now.year, now.month, now.day,
-            now.hour, now.minute, now.second,
-            tzinfo=timezone.utc,
-        )
-        from datetime import timedelta
-
         expires = now + timedelta(seconds=self.session_ttl_s)
         self.conn.execute(
             "INSERT INTO sessions (token, user_id, created_at, expires_at) "
             "VALUES (?, ?, ?, ?)",
-            (token, user_id, now.isoformat(), expires.isoformat()),
+            (self._hash_token(token), user_id, now.isoformat(), expires.isoformat()),
         )
         self.conn.commit()
         return token
 
     def validate_session(self, token: str) -> User | None:
+        token_hash = self._hash_token(token)
         row = self.conn.execute(
-            "SELECT * FROM sessions WHERE token = ?", (token,)
+            "SELECT * FROM sessions WHERE token = ?", (token_hash,)
         ).fetchone()
         if not row:
             return None
         now = datetime.now(timezone.utc).isoformat()
         if row["expires_at"] < now:
             self.conn.execute(
-                "DELETE FROM sessions WHERE token = ?", (token,)
+                "DELETE FROM sessions WHERE token = ?", (token_hash,)
             )
             self.conn.commit()
             return None
@@ -184,9 +193,23 @@ class AuthDB:
 
     def expire_session(self, token: str) -> None:
         self.conn.execute(
-            "DELETE FROM sessions WHERE token = ?", (token,)
+            "DELETE FROM sessions WHERE token = ?", (self._hash_token(token),)
         )
         self.conn.commit()
+
+    def invalidate_user_sessions(self, user_id: int) -> None:
+        self.conn.execute(
+            "DELETE FROM sessions WHERE user_id = ?", (user_id,)
+        )
+        self.conn.commit()
+
+    def purge_expired(self) -> int:
+        now = datetime.now(timezone.utc).isoformat()
+        cur = self.conn.execute(
+            "DELETE FROM sessions WHERE expires_at < ?", (now,)
+        )
+        self.conn.commit()
+        return cur.rowcount
 
     def init_default_admin(self) -> str | None:
         existing = self.conn.execute(

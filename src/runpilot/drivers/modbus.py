@@ -1,6 +1,8 @@
 """Modbus TCP driver — pymodbus 3.x async."""
+
 from __future__ import annotations
 
+import itertools
 import struct
 from dataclasses import dataclass, field
 from typing import Any
@@ -16,13 +18,7 @@ from runpilot.drivers.base import (
     TagReading,
 )
 
-_seq = 0
-
-
-def _next_seq() -> int:
-    global _seq
-    _seq += 1
-    return _seq
+_seq = itertools.count(1)
 
 
 def _parse_address(address: str) -> tuple[int, int]:
@@ -34,13 +30,15 @@ def _parse_address(address: str) -> tuple[int, int]:
     00001–09999 → (1, offset)  coils
     """
     n = int(address)
-    if n >= 40001:
+    if 40001 <= n <= 49999:
         return 3, n - 40001
-    if n >= 30001:
+    if 30001 <= n <= 39999:
         return 4, n - 30001
-    if n >= 10001:
+    if 10001 <= n <= 19999:
         return 2, n - 10001
-    return 1, max(0, n - 1)
+    if 1 <= n <= 9999:
+        return 1, n - 1
+    raise ValueError(f"Invalid Modbus address: {address}")
 
 
 def _reg_count(data_type: str) -> int:
@@ -235,7 +233,7 @@ class ModbusDriver:
             unit=tag.unit,
             data_type=tag.data_type,
             device_id=self.device_id,
-            sequence=_next_seq(),
+            sequence=next(_seq),
         )
 
     def _bad(self, tag_id: str) -> TagReading:
@@ -248,7 +246,7 @@ class ModbusDriver:
             unit=tag.unit if tag else "",
             data_type=tag.data_type if tag else "unknown",
             device_id=self.device_id,
-            sequence=_next_seq(),
+            sequence=next(_seq),
         )
 
     async def write_tag(self, tag_id: str, value: Any) -> None:
@@ -263,8 +261,21 @@ class ModbusDriver:
         if fc == 1:
             await self._client.write_coil(offset, bool(value), slave=self._unit)
         elif fc == 3:
+            if tag.scale_factor == 0:
+                raise ValueError(f"Tag {tag_id!r} has scale_factor=0")
             raw = int((value - tag.scale_offset) / tag.scale_factor)
-            await self._client.write_register(offset, raw, slave=self._unit)
+            size = _reg_count(tag.data_type)
+            if size == 1:
+                await self._client.write_register(
+                    offset, raw, slave=self._unit
+                )
+            else:
+                fmt = ">f" if tag.data_type == "float32" else ">i"
+                packed = struct.pack(fmt, raw)
+                hi, lo = struct.unpack(">HH", packed)
+                await self._client.write_registers(
+                    offset, [hi, lo], slave=self._unit
+                )
         else:
             raise ValueError(f"Cannot write to FC{fc}")
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import time
 from pathlib import Path
@@ -176,8 +177,11 @@ class BackupManager:
         source = Path(source_path)
         if not source.exists():
             raise FileNotFoundError(f"Source DB not found: {source}")
+        safe_label = re.sub(r"[^a-zA-Z0-9_-]", "_", label)
         ts = int(time.time())
-        dest = self.backup_dir / f"{label}_{ts}.db"
+        dest = self.backup_dir / f"{safe_label}_{ts}.db"
+        if not dest.resolve().is_relative_to(self.backup_dir.resolve()):
+            raise ValueError(f"Invalid backup label: {label!r}")
         conn = sqlite3.connect(str(source))
         backup_conn = sqlite3.connect(str(dest))
         conn.backup(backup_conn)

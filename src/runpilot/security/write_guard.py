@@ -22,9 +22,10 @@ class WriteGuard:
         self.audit = audit
         self._write_counts: dict[str, list[float]] = defaultdict(list)
 
-    def check_write(
+    def authorize_write(
         self, user: User, tag_config: TagConfig, tag_id: str
-    ) -> bool:
+    ) -> None:
+        """Raise PermissionError if write is not allowed."""
         allowed = self._evaluate(user, tag_config, tag_id)
         self.audit.log_event(
             user_id=user.id,
@@ -36,7 +37,20 @@ class WriteGuard:
                 "user_role": user.role.value,
             },
         )
-        return allowed
+        if not allowed:
+            raise PermissionError(
+                f"Write denied for tag {tag_id!r} "
+                f"(user={user.username}, role={user.role.value})"
+            )
+
+    def check_write(
+        self, user: User, tag_config: TagConfig, tag_id: str
+    ) -> bool:
+        try:
+            self.authorize_write(user, tag_config, tag_id)
+            return True
+        except PermissionError:
+            return False
 
     def _evaluate(
         self, user: User, tag_config: TagConfig, tag_id: str
@@ -60,4 +74,13 @@ class WriteGuard:
         if len(self._write_counts[tag_id]) >= self.config.plc_write_rate_limit:
             return False
         self._write_counts[tag_id].append(now)
+        self._prune_stale(now, window * 2)
         return True
+
+    def _prune_stale(self, now: float, max_age: float) -> None:
+        stale = [
+            k for k, v in self._write_counts.items()
+            if not v or now - v[-1] > max_age
+        ]
+        for k in stale:
+            del self._write_counts[k]

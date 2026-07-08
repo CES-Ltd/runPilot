@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
+from simpleeval import simple_eval
+
 from runpilot.drivers.base import Quality, TagReading
 from runpilot.pipeline.stages import PipelineStage
 
@@ -66,8 +68,7 @@ class EnricherStage(PipelineStage):
         ns = dict(self._latest)
         for tag_id, expr in self._computed.items():
             try:
-                # ponytail: restricted eval — no builtins, only tag values in scope
-                val = eval(expr, {"__builtins__": {}}, ns)  # noqa: PGH001
+                val = simple_eval(expr, names=ns)
                 results.append(
                     TagReading(
                         timestamp_utc=now,

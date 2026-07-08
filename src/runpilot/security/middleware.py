@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import TYPE_CHECKING
 
 from starlette.middleware.base import (
@@ -16,7 +17,16 @@ if TYPE_CHECKING:
 
     from runpilot.security.auth import AuthDB
 
-PUBLIC_PATHS = {"/health", "/version", "/login", "/docs", "/openapi.json"}
+PUBLIC_PATHS = {"/health", "/version", "/login"}
+
+_COLLAPSE_SLASHES = re.compile(r"/{2,}")
+
+
+def _normalize_path(path: str) -> str:
+    path = _COLLAPSE_SLASHES.sub("/", path)
+    if path != "/" and path.endswith("/"):
+        path = path.rstrip("/")
+    return path
 
 
 class AuthMiddleware(BaseHTTPMiddleware):
@@ -27,7 +37,8 @@ class AuthMiddleware(BaseHTTPMiddleware):
     async def dispatch(
         self, request: Request, call_next: RequestResponseEndpoint
     ) -> Response:
-        if request.url.path in PUBLIC_PATHS:
+        normalized = _normalize_path(request.url.path)
+        if normalized in PUBLIC_PATHS:
             return await call_next(request)
 
         token = self._extract_token(request)

@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import yaml
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, SecretStr, field_validator, model_validator
 
 # ── Enums ──────────────────────────────────────────────────────────
 
@@ -81,7 +81,7 @@ class DeviceConfig(BaseModel):
     name: str
     driver: DriverType
     host: str
-    port: int
+    port: int = Field(ge=1, le=65535)
     enabled: bool = True
     byte_order: ByteOrder = ByteOrder.big
     poll_groups: list[PollGroup] = Field(default_factory=list)
@@ -99,7 +99,7 @@ class MQTTConnectorConfig(BaseModel):
     topic_template: str = "runpilot/{device_id}/{tag_name}"
     qos: int = Field(default=1, ge=0, le=2)
     username: str | None = None
-    password: str | None = None
+    password: SecretStr | None = None
     tls: bool = False
 
 
@@ -118,6 +118,19 @@ class ConnectorConfig(BaseModel):
     buffer_size: int = 10000
     mqtt: MQTTConnectorConfig | None = None
     http: HTTPConnectorConfig | None = None
+
+    @model_validator(mode="after")
+    def sub_config_matches_type(self) -> ConnectorConfig:
+        mapping = {
+            ConnectorType.mqtt: self.mqtt,
+            ConnectorType.http_webhook: self.http,
+        }
+        if self.type in mapping and mapping[self.type] is None:
+            raise ValueError(
+                f"Connector type={self.type.value} "
+                f"requires {self.type.value} config"
+            )
+        return self
 
 
 # ── Workflow config ───────────────────────────────────────────────
@@ -186,6 +199,12 @@ class SecurityConfig(BaseModel):
     session_ttl_s: int = 3600
     tls_cert: str | None = None
     tls_key: str | None = None
+
+    @model_validator(mode="after")
+    def tls_pair_required(self) -> SecurityConfig:
+        if bool(self.tls_cert) != bool(self.tls_key):
+            raise ValueError("tls_cert and tls_key must both be set, or neither")
+        return self
     audit_log_path: str = "data/audit.db"
     plc_write_enabled: bool = False
     plc_write_rate_limit: int = Field(
@@ -256,6 +275,15 @@ class RunPilotConfig(BaseModel):
         dupes = [i for i in ids if ids.count(i) > 1]
         if dupes:
             raise ValueError(f"Duplicate connector ids: {set(dupes)}")
+        return v
+
+    @field_validator("workflows")
+    @classmethod
+    def unique_workflow_ids(cls, v: list[WorkflowConfig]) -> list[WorkflowConfig]:
+        ids = [w.id for w in v]
+        dupes = [i for i in ids if ids.count(i) > 1]
+        if dupes:
+            raise ValueError(f"Duplicate workflow ids: {set(dupes)}")
         return v
 
 

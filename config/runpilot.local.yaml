@@ -1,0 +1,77 @@
+# Local demo config — pairs with scripts/sim_feed.py (no real PLCs needed).
+#
+#   docker run -d --name runpilot-nats -p 4222:4222 nats:2-alpine
+#   RUNPILOT_ADMIN_PASSWORD=runpilot-local-admin \
+#     uv run runpilot start -c config/runpilot.local.yaml &
+#   uv run python scripts/sim_feed.py &
+#
+# then open http://localhost:8080 (admin / runpilot-local-admin)
+
+logging:
+  level: INFO
+  format: console
+
+# disabled: readings come from scripts/sim_feed.py publishing straight onto
+# the bus; the device entry keeps the tags in the builder's palette
+devices:
+  - id: sim-modbus
+    name: "Simulated Line PLC"
+    driver: modbus_tcp
+    host: 127.0.0.1
+    port: 15502
+    enabled: false
+    poll_groups:
+      - name: fast
+        interval_ms: 1000
+        tags:
+          - name: motor_temp
+            address: "40001"
+            data_type: uint16
+            scale_factor: 0.1
+            unit: celsius
+          - name: conveyor_speed
+            address: "40003"
+            data_type: uint16
+            scale_factor: 0.1
+            unit: mm/s
+
+connectors: []
+
+# seeds the workflow store on first boot; the sim oscillates past 85 C so
+# this raises a real alarm within a couple of minutes
+workflows:
+  - id: temp-monitor
+    name: "Temperature Monitoring"
+    sources: ["sim-modbus.motor_temp"]
+    transforms:
+      - id: avg
+        type: rolling_average
+        params: {window_size: 5}
+      - id: alert
+        type: threshold_check
+        inputs: [avg]
+        params: {hi: 85.0, lo: 15.0, severity: high}
+    destinations: []
+    error_policy: skip_and_log
+
+pipeline:
+  nats_url: nats://127.0.0.1:4222
+  batch_window_s: 1.0
+
+ai:
+  enabled: true
+  knowledge_dir: knowledge/
+  llm:
+    provider: litellm
+    model: "ollama/phi3:mini"
+    fallback_to_cloud: true
+    cloud_provider: anthropic
+    cloud_model: "claude-haiku-4-5"  # set ANTHROPIC_API_KEY for real AI chat
+  agent:
+    enabled: true
+    cloud_first: true
+
+security:
+  auth_enabled: true
+  session_ttl_s: 86400  # long sessions for local testing
+  audit_log_path: data/audit.db

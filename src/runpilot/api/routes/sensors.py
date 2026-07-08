@@ -14,17 +14,52 @@ from runpilot.security.rbac import Permission, require_permission
 router = APIRouter(prefix="/api/sensors", tags=["sensors"])
 
 
+_HEARTBEAT = f"data: {json.dumps({'type': 'heartbeat'})}\n\n"
+_HEARTBEAT_S = 15.0
+
+
 @router.get(
     "/live",
     dependencies=[Depends(require_permission(Permission.view_data))],
 )
-async def live_stream(request: Request) -> StreamingResponse:
+async def live_stream(
+    request: Request,
+    tags: str | None = Query(default=None, description="Comma-separated tag ids"),
+) -> StreamingResponse:
+    live = getattr(request.app.state, "live", None)
+    tag_filter = (
+        {t.strip() for t in tags.split(",") if t.strip()} if tags else None
+    )
+
     async def event_generator():
-        while True:
-            if await request.is_disconnected():
-                break
-            yield f"data: {json.dumps({'type': 'heartbeat'})}\n\n"
-            await asyncio.sleep(1)
+        if live is None:
+            # dev mode / tests: no bus wired — heartbeats only
+            while not await request.is_disconnected():
+                yield _HEARTBEAT
+                await asyncio.sleep(1)
+            return
+
+        queue = live.register()
+        try:
+            while not await request.is_disconnected():
+                try:
+                    r = await asyncio.wait_for(queue.get(), timeout=_HEARTBEAT_S)
+                except asyncio.TimeoutError:
+                    yield _HEARTBEAT
+                    continue
+                if tag_filter and r.tag_id not in tag_filter:
+                    continue
+                yield "data: " + json.dumps({
+                    "type": "reading",
+                    "tag_id": r.tag_id,
+                    "device_id": r.device_id,
+                    "value": r.value,
+                    "timestamp": r.timestamp_utc.isoformat(),
+                    "quality": r.quality.value,
+                    "unit": r.unit,
+                }) + "\n\n"
+        finally:
+            live.unregister(queue)
 
     return StreamingResponse(event_generator(), media_type="text/event-stream")
 

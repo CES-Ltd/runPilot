@@ -54,6 +54,80 @@ devices:
             address: "10001"
             data_type: bool
 
+  # ── Example devices for every supported protocol (disable/remove as needed)
+  #
+  # - id: plc-s7-01                  # Siemens S7-300/400/1200/1500
+  #   name: "Press Line S7"
+  #   driver: s7                     # port defaults to 102
+  #   host: 192.168.1.30
+  #   extra: {rack: 0, slot: 0}      # S7-1200/1500: optimized block access OFF,
+  #   poll_groups:                   # GET/PUT enabled in TIA protection settings
+  #     - name: default
+  #       interval_ms: 1000
+  #       tags:
+  #         - {name: press_force, address: "DB1,R40", data_type: float32, unit: kN}
+  #         - {name: running,     address: "M54.4",   data_type: bool}
+  #
+  # - id: plc-ab-01                  # Allen-Bradley ControlLogix/CompactLogix
+  #   name: "Filler Logix"
+  #   driver: ethernet_ip            # port defaults to 44818
+  #   host: 192.168.1.40
+  #   extra: {slot: 0}
+  #   poll_groups:
+  #     - name: default
+  #       interval_ms: 1000
+  #       tags:                      # pycomm3 symbolic names, scalars only
+  #         - {name: bottle_count, address: "Program:Main.BottleCount", data_type: int32}
+  #         - {name: line_speed,   address: "LineSpeed", data_type: float32, unit: bpm}
+  #
+  # - id: plc-melsec-01              # Mitsubishi Q/L/iQ-R (MC protocol / SLMP)
+  #   name: "Robot Cell MELSEC"
+  #   driver: melsec
+  #   host: 192.168.1.50
+  #   port: 5007                     # REQUIRED — as assigned in GX Works
+  #   byte_order: big_word_swap      # Mitsubishi 32-bit is low-word-first
+  #   extra: {plctype: "Q"}
+  #   poll_groups:
+  #     - name: default
+  #       interval_ms: 1000
+  #       tags:
+  #         - {name: cycle_count, address: "D100", data_type: uint16}
+  #         - {name: cell_ready,  address: "M100", data_type: bool}
+  #
+  # - id: plc-omron-01               # Omron CJ/CS/NX (FINS/UDP)
+  #   name: "Labeler Omron"
+  #   driver: fins                   # port defaults to 9600/UDP
+  #   host: 192.168.1.60             # FINS node = last IP octet (override: extra.da1)
+  #   poll_groups:
+  #     - name: default
+  #       interval_ms: 1000
+  #       tags:
+  #         - {name: label_count, address: "DM100", data_type: uint16}
+  #         - {name: reject_rate, address: "DM200", data_type: float32}
+  #
+  # - id: rtu-bus-01                 # Modbus RTU over RS-485
+  #   name: "Utility Meters"
+  #   driver: modbus_rtu
+  #   host: /dev/ttyUSB0             # serial device path; one device per port
+  #   extra: {baudrate: 9600, parity: "N", stopbits: 1, unit_id: 1}
+  #   poll_groups:
+  #     - name: default
+  #       interval_ms: 2000
+  #       tags:
+  #         - {name: kwh_total, address: "40001", data_type: uint32}
+  #
+  # - id: mqtt-gw-01                 # MQTT-publishing sensors/gateways
+  #   name: "Wireless Sensors"
+  #   driver: mqtt                   # port defaults to 1883
+  #   host: 192.168.1.100
+  #   extra: {username: runpilot, password: "${MQTT_PASSWORD}", qos: 0}
+  #   poll_groups:
+  #     - name: default
+  #       interval_ms: 5000          # staleness window = 5x this
+  #       tags:                      # "topic" or "topic:$.json.path"; numeric/bool payloads
+  #         - {name: ambient_temp, address: "sensors/room1:$.data.temp", unit: celsius}
+  #         - {name: door_open,    address: "sensors/door1", data_type: bool}
+
 # Output connectors
 connectors:
   - id: mqtt-out
@@ -77,24 +151,25 @@ connectors:
       batch_size: 100
 
 # Data processing workflows
+# sources are "{device_id}.{tag_name}"; transform types must exist in
+# TRANSFORM_REGISTRY (see /api/workflows/transforms)
 workflows:
   - id: temp-monitor
     name: "Temperature Monitoring"
     sources:
-      - "raw.plc-opcua-01.fast.motor_temp"
+      - "plc-opcua-01.motor_temp"
     transforms:
       - id: avg
         type: rolling_average
         params:
           window_size: 10
       - id: alert
-        type: threshold_alert
+        type: threshold_check
         inputs: [avg]
         params:
-          high_alarm: 85.0
-          high_warning: 75.0
-          low_warning: 15.0
-          sustained_duration_s: 30
+          hi: 85.0
+          lo: 15.0
+          severity: high
     destinations:
       - mqtt-out
     error_policy: skip_and_log
@@ -119,7 +194,13 @@ ai:
     timeout_s: 30
     fallback_to_cloud: true
     cloud_provider: anthropic
-    cloud_model: "claude-haiku-4-5-20251001"
+    cloud_model: "claude-haiku-4-5"  # API key via ANTHROPIC_API_KEY env var
+  # AI agent (tool-calling chat + advisories)
+  agent:
+    enabled: true
+    cloud_first: true          # agent turns: cloud -> local -> rule-based
+    max_tool_iterations: 5
+    proactive_advisories: false
   embedding:
     model_name: all-MiniLM-L6-v2
     dimensions: 384

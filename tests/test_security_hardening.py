@@ -81,7 +81,9 @@ def test_auth_bypass_trailing_slash(app_client):
 
 def test_auth_bypass_double_slash(app_client):
     client, *_ = app_client
-    resp = client.get("//me")
+    # explicit base URL: a bare "//me" is parsed by httpx as scheme-relative
+    # (host "me"), never reaching the app with the double-slash path
+    resp = client.get("http://testserver//me")
     assert resp.status_code == 401
 
 

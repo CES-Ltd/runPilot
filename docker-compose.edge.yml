@@ -31,9 +31,13 @@ services:
           memory: 256M
           cpus: "0.5"
 
+  # runpilot serves the API in-process (DuckDB is single-process, so the
+  # HTTP layer must live in the writer). Port stays bound to localhost.
   runpilot:
     build: .
     command: ["runpilot", "start", "--config", "/app/config/runpilot.yaml"]
+    ports:
+      - "127.0.0.1:8080:8080"
     volumes:
       - ./config:/app/config:ro
       - runpilot-data:/app/data
@@ -41,6 +45,10 @@ services:
     networks:
       - plc-net
       - internal
+      - frontend
+    # for Modbus RTU over USB-RS485, map the serial adapter through:
+    # devices:
+    #   - /dev/ttyUSB0:/dev/ttyUSB0
     depends_on:
       - nats
     restart: unless-stopped
@@ -53,30 +61,6 @@ services:
         limits:
           memory: 1536M
           cpus: "2.0"
-
-  web:
-    build: .
-    command: ["uvicorn", "runpilot.api:app", "--host", "0.0.0.0", "--port", "8080"]
-    ports:
-      - "127.0.0.1:8080:8080"
-    volumes:
-      - ./config:/app/config:ro
-      - runpilot-data:/app/data:ro
-    networks:
-      - internal
-      - frontend
-    depends_on:
-      - runpilot
-    restart: unless-stopped
-    cap_drop:
-      - ALL
-    security_opt:
-      - no-new-privileges:true
-    deploy:
-      resources:
-        limits:
-          memory: 256M
-          cpus: "0.5"
 
   sync-agent:
     build: .

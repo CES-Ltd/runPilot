@@ -3,14 +3,15 @@
 from __future__ import annotations
 
 import os
-from typing import TYPE_CHECKING
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 import structlog
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from runpilot.api.routes import alarms, assets, auth, sensors
+from runpilot.api.routes import ai, alarms, assets, auth, sensors, workflows
 from runpilot.security.middleware import AuthMiddleware
 
 if TYPE_CHECKING:
@@ -29,6 +30,10 @@ def create_app(
     ts_db: TimeSeriesDB,
     auth_db: AuthDB,
     audit: AuditLog,
+    live: Any = None,
+    connectors: dict[str, Any] | None = None,
+    driver_manager: Any = None,
+    runner: Any = None,
 ) -> FastAPI:
     app = FastAPI(title="RunPilot", version="0.1.0")
 
@@ -37,6 +42,34 @@ def create_app(
     app.state.ts_db = ts_db
     app.state.auth_db = auth_db
     app.state.audit = audit
+    app.state.live = live
+    app.state.connectors = connectors or {}
+    app.state.driver_manager = driver_manager
+    app.state.runner = runner
+
+    # AI services — all imports are light; litellm/torch load lazily on use
+    app.state.llm = None
+    app.state.retriever = None
+    app.state.skills = None
+    app.state.tool_registry = None
+    app.state.pending_actions = None
+    app.state.write_guard = None
+    if config.ai.enabled:
+        from runpilot.ai.agent.loop import PendingActions
+        from runpilot.ai.agent.skills import SkillLibrary
+        from runpilot.ai.agent.tools import build_registry
+        from runpilot.ai.llm.provider import LLMService
+        from runpilot.ai.rag.retriever import RAGRetriever
+        from runpilot.security.write_guard import WriteGuard
+
+        app.state.llm = LLMService(config.ai)
+        app.state.retriever = RAGRetriever(config.ai.embedding)
+        app.state.skills = SkillLibrary(config.ai.knowledge_dir)
+        app.state.tool_registry = build_registry()
+        app.state.pending_actions = PendingActions(
+            ttl_s=config.ai.agent.pending_action_ttl_s
+        )
+        app.state.write_guard = WriteGuard(config.security, audit)
 
     app.add_middleware(
         CORSMiddleware,
@@ -69,6 +102,8 @@ def create_app(
     app.include_router(sensors.router)
     app.include_router(alarms.router)
     app.include_router(assets.router)
+    app.include_router(workflows.router)
+    app.include_router(ai.router)
 
     @app.get("/health")
     async def health():
@@ -78,5 +113,12 @@ def create_app(
     async def version():
         from runpilot import __version__
         return {"version": __version__}
+
+    # built frontend (vite build → api/static); absent in dev/test installs
+    static_dir = Path(__file__).parent / "static"
+    if static_dir.is_dir():
+        from fastapi.staticfiles import StaticFiles
+
+        app.mount("/", StaticFiles(directory=static_dir, html=True), name="ui")
 
     return app

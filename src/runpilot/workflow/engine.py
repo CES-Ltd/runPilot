@@ -98,6 +98,13 @@ class WorkflowEngine:
                     results[tid] = input_data
 
         if self._order:
+            # merge every leaf's output so fan-out graphs don't drop branches
+            leaves = [tid for tid in self._order if not self._graph.get(tid)]
+            out: list[dict[str, Any]] = []
+            for tid in leaves:
+                out.extend(results.get(tid, []))
+            if out or leaves:
+                return out
             return results.get(self._order[-1], readings)
         return readings
 

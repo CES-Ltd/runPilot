@@ -52,6 +52,7 @@ def recommend_config(profile: HardwareProfile) -> dict:
     if not profile.max_local_llm:
         cfg["ai"] = {
             "llm": {"provider": "litellm", "fallback_to_cloud": True},
+            "agent": {"cloud_first": True},  # 4GB: cloud → rule-based only
             "idle_unload_s": 0,
         }
     else:

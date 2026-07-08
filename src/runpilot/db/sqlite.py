@@ -7,6 +7,7 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
+from runpilot.config.schema import WorkflowConfig
 from runpilot.models.asset import Asset
 
 _SCHEMA = """
@@ -70,6 +71,13 @@ CREATE TABLE IF NOT EXISTS shifts (
     name TEXT NOT NULL,
     start_time TEXT NOT NULL,
     end_time TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS workflows (
+    id TEXT PRIMARY KEY,
+    config TEXT NOT NULL,      -- WorkflowConfig JSON (source of truth)
+    ui TEXT DEFAULT '{}',      -- canvas node positions
+    updated_at TEXT NOT NULL
 );
 """
 
@@ -162,6 +170,57 @@ class AssetDB:
     def delete_asset(self, asset_id: str) -> None:
         self.conn.execute("DELETE FROM assets WHERE id = ?", (asset_id,))
         self.conn.commit()
+
+    # ── Workflows ─────────────────────────────────────────────────
+
+    def list_workflows(self) -> list[tuple[WorkflowConfig, dict[str, Any]]]:
+        rows = self.conn.execute(
+            "SELECT config, ui FROM workflows ORDER BY id"
+        ).fetchall()
+        return [
+            (WorkflowConfig.model_validate_json(r["config"]),
+             json.loads(r["ui"] or "{}"))
+            for r in rows
+        ]
+
+    def get_workflow(
+        self, workflow_id: str
+    ) -> tuple[WorkflowConfig, dict[str, Any]] | None:
+        row = self.conn.execute(
+            "SELECT config, ui FROM workflows WHERE id = ?", (workflow_id,)
+        ).fetchone()
+        if not row:
+            return None
+        return (
+            WorkflowConfig.model_validate_json(row["config"]),
+            json.loads(row["ui"] or "{}"),
+        )
+
+    def save_workflow(
+        self, config: WorkflowConfig, ui: dict[str, Any] | None = None
+    ) -> None:
+        from datetime import datetime, timezone
+
+        self.conn.execute(
+            "INSERT INTO workflows (id, config, ui, updated_at) "
+            "VALUES (?, ?, ?, ?) "
+            "ON CONFLICT(id) DO UPDATE SET config = excluded.config, "
+            "ui = excluded.ui, updated_at = excluded.updated_at",
+            (
+                config.id,
+                config.model_dump_json(),
+                json.dumps(ui or {}),
+                datetime.now(timezone.utc).isoformat(),
+            ),
+        )
+        self.conn.commit()
+
+    def delete_workflow(self, workflow_id: str) -> bool:
+        cur = self.conn.execute(
+            "DELETE FROM workflows WHERE id = ?", (workflow_id,)
+        )
+        self.conn.commit()
+        return cur.rowcount > 0
 
     @staticmethod
     def _row_to_asset(row: Any) -> Asset:

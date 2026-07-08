@@ -1,0 +1,18 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "runpilot-api",
+      "runtimeExecutable": "uv",
+      "runtimeArgs": [
+        "run",
+        "uvicorn",
+        "runpilot.api:create_app_from_env",
+        "--factory",
+        "--port",
+        "8092"
+      ],
+      "port": 8092
+    }
+  ]
+}

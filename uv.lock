@@ -2052,6 +2052,15 @@ wheels = [
 ]
 
 [[package]]
+name = "pycomm3"
+version = "1.2.16"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/69/a4/9afd4bb8ea95f92e5bf57afe819fe88b8c10584f89b7b867aeeef76bf323/pycomm3-1.2.16.tar.gz", hash = "sha256:dda3bd1713614af9d20089f0920195a8ad7922f42b283fe62cf2d256ad2f52c6", size = 82912, upload-time = "2025-12-22T17:33:06.853Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/82/60/c31ddd4903be23d4056571d31ccaf4c6d71d9b6a085a3d488236996e0010/pycomm3-1.2.16-py3-none-any.whl", hash = "sha256:88e95c70472154ee32233f76af126526db208830e1e803eb9f621c8bd1d8fcd0", size = 99589, upload-time = "2025-12-22T17:33:05.576Z" },
+]
+
+[[package]]
 name = "pycparser"
 version = "3.0"
 source = { registry = "https://pypi.org/simple" }
@@ -2187,12 +2196,26 @@ wheels = [
 ]
 
 [[package]]
+name = "pymcprotocol"
+version = "0.3.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/f1/be/7b57c17f31010e8a787224c03c7ee982d85cd6820f67943078af7f0d5f86/pymcprotocol-0.3.0.tar.gz", hash = "sha256:4ecc47c1c1f0955b0eddaa137d29663dbd30892f57119c74bf711b317cfdc23a", size = 13687, upload-time = "2021-04-26T10:28:49.198Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/84/53/f22a4bc4e38555c8d8b4783d0a7fe4a0e9ddc6258910cf03f8e448f93593/pymcprotocol-0.3.0-py3-none-any.whl", hash = "sha256:614217d43fbf8d9e409c1928993cbb4339d17828c1002c1766ce900aaee12dd6", size = 13555, upload-time = "2021-04-26T10:28:47.504Z" },
+]
+
+[[package]]
 name = "pymodbus"
 version = "3.13.1"
 source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/c2/e4/68aa328d8c07583b1fe382f231d614bc1ebf3a86aa09db1a9c045c33c1df/pymodbus-3.13.1.tar.gz", hash = "sha256:7a74ea0a4eb4895f518b34de32915ba4fde216576e09deaf735a279a9281af4f", size = 166178, upload-time = "2026-06-13T17:02:09.885Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/df/84/cdd3f6af834dac9e3bfaeca1f37c4dbfd305943305670c48499950e4e1cd/pymodbus-3.13.1-py3-none-any.whl", hash = "sha256:820167a9c6a13d698d7ff49e8420f8fbbdd8fec3f75aacd46a35f4ab9a000144", size = 166529, upload-time = "2026-06-13T17:02:08.374Z" },
+]
+
+[package.optional-dependencies]
+serial = [
+    { name = "pyserial" },
 ]
 
 [[package]]
@@ -2206,6 +2229,24 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/74/b7/da07bae88f5a9506b4def6f2f4903cf4c3b8831e560dba8fa18ca08f758f/pyopenssl-26.3.0.tar.gz", hash = "sha256:589de7fae1c9ea670d18422ed00fc04da787bbde8e1454aea872aa57b49ad341", size = 182024, upload-time = "2026-06-12T20:28:07.458Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/54/18/1dd71c9b43192ab83f1d531ad6002dc81108ac36c475f79fb7a295abe2f4/pyopenssl-26.3.0-py3-none-any.whl", hash = "sha256:46367f8f66b92271e6d218da9c87607e1ef5a0bc5c8dea5bb3db82f395c385a3", size = 56008, upload-time = "2026-06-12T20:28:05.999Z" },
+]
+
+[[package]]
+name = "pys7"
+version = "2.8.1"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/19/57/08dbc6f88aaa9deb447badfa5b552b3a2f89a8b2cabcaf9487f02c8ac720/pys7-2.8.1.tar.gz", hash = "sha256:859f788abccf7d64ddb1018e77eeb5697ea452f00c56eb273d40968ae1faf906", size = 89105, upload-time = "2026-04-18T13:24:18.624Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/33/2e/568c2af726ead57e7d143185d614ce26ec383e0e16fbb0cdd5a795288c68/pys7-2.8.1-py3-none-any.whl", hash = "sha256:9ba72a4e2dd638db8fdaed1bd76ef39adaf055f30b2844aee06c08afc12e412f", size = 58822, upload-time = "2026-04-18T13:24:17.37Z" },
+]
+
+[[package]]
+name = "pyserial"
+version = "3.5"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/1e/7d/ae3f0a63f41e4d2f6cb66a5b57197850f919f59e558159a4dd3a818f5082/pyserial-3.5.tar.gz", hash = "sha256:3c77e014170dfffbd816e6ffc205e9842efb10be9f58ec16d3e8675b4925cddb", size = 159125, upload-time = "2020-11-23T03:59:15.045Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/07/bc/587a445451b253b285629263eb51c2d8e9bcea4fc97826266d186f96f558/pyserial-3.5-py2.py3-none-any.whl", hash = "sha256:c4451db6ba391ca6ca299fb3ec7bae67a5c55dde170964c7a14ceefec02f2cf0", size = 90585, upload-time = "2020-11-23T03:59:13.41Z" },
 ]
 
 [[package]]
@@ -2631,8 +2672,11 @@ dependencies = [
     { name = "httpx" },
     { name = "nats-py" },
     { name = "protobuf" },
+    { name = "pycomm3" },
     { name = "pydantic" },
-    { name = "pymodbus" },
+    { name = "pymcprotocol" },
+    { name = "pymodbus", extra = ["serial"] },
+    { name = "pys7" },
     { name = "pyyaml" },
     { name = "simpleeval" },
     { name = "structlog" },
@@ -2670,8 +2714,11 @@ requires-dist = [
     { name = "nats-py", specifier = ">=2.7" },
     { name = "onnxruntime", marker = "extra == 'ai'", specifier = ">=1.18" },
     { name = "protobuf", specifier = ">=5.0" },
+    { name = "pycomm3", specifier = ">=1.2" },
     { name = "pydantic", specifier = ">=2.0,<3.0" },
-    { name = "pymodbus", specifier = ">=3.6" },
+    { name = "pymcprotocol", specifier = ">=0.3" },
+    { name = "pymodbus", extras = ["serial"], specifier = ">=3.6" },
+    { name = "pys7", specifier = ">=2.8" },
     { name = "pyyaml", specifier = ">=6.0" },
     { name = "scikit-learn", marker = "extra == 'ai'", specifier = ">=1.5" },
     { name = "sentence-transformers", marker = "extra == 'ai'", specifier = ">=3.0" },

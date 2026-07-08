@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import signal
 import sys
 
 import click
@@ -25,6 +24,13 @@ def validate_config(config_path: str) -> None:
     """Validate a YAML config file and report errors."""
     try:
         cfg = load_config(config_path)
+        from runpilot.workflow.transforms import TRANSFORM_REGISTRY
+
+        unknown = sorted({
+            t.type for w in cfg.workflows for t in w.transforms
+        } - set(TRANSFORM_REGISTRY))
+        if unknown:
+            raise ValueError(f"Unknown transform types: {', '.join(unknown)}")
         click.echo(f"Config valid: {len(cfg.devices)} devices, "
                     f"{len(cfg.connectors)} connectors, "
                     f"{len(cfg.workflows)} workflows")
@@ -36,7 +42,11 @@ def validate_config(config_path: str) -> None:
 @main.command()
 @click.option("--config", "-c", default="config/runpilot.yaml",
               type=click.Path(exists=True), help="Config file path")
-def start(config: str) -> None:
+@click.option("--api-host", default="0.0.0.0", show_default=True,
+              help="API bind address")
+@click.option("--api-port", default=8080, show_default=True, type=int,
+              help="API port")
+def start(config: str, api_host: str, api_port: int) -> None:
     """Start all RunPilot services."""
     import asyncio
 
@@ -46,17 +56,10 @@ def start(config: str) -> None:
     log.info("runpilot.starting", version=__version__,
              devices=len(cfg.devices), connectors=len(cfg.connectors))
 
-    async def _run() -> None:
-        log.info("runpilot.started")
-        loop = asyncio.get_running_loop()
-        stop = asyncio.Event()
-        for sig in (signal.SIGTERM, signal.SIGINT):
-            loop.add_signal_handler(sig, stop.set)
-        await stop.wait()
-        log.info("runpilot.shutdown")
+    from runpilot.runtime import run
 
     try:
-        asyncio.run(_run())
+        asyncio.run(run(cfg, api_host=api_host, api_port=api_port))
     except KeyboardInterrupt:
         click.echo("Shutting down.")
 

@@ -6,3 +6,6 @@ __pycache__/
 data/
 *.db
 .env
+node_modules/
+src/runpilot/api/static/
+frontend/dist/

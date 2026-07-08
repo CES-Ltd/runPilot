@@ -1,0 +1,207 @@
+"""Workflow runner — feeds WorkflowEngines from the NATS bus.
+
+Sources are "{device_id}.{tag_name}" → subscribes enriched.{device}.{tag}.
+Readings buffer per workflow and flush through engine.execute() every
+batch_window_s; output routes to connector destinations, and readings that
+carry an "alarm" dict become persisted Alarm rows (deduped against the
+active alarm for the same tag+message — mandatory flood protection).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import uuid
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from typing import Any
+
+import structlog
+
+from runpilot.config.schema import WorkflowConfig
+from runpilot.db.sqlite import AssetDB
+from runpilot.drivers.base import TagReading
+from runpilot.pipeline.bus import NATSBus
+from runpilot.workflow.engine import WorkflowEngine
+
+_log = structlog.get_logger()
+
+_VALID_SEVERITIES = {"critical", "high", "medium", "low", "info"}
+
+
+@dataclass
+class _Slot:
+    engine: WorkflowEngine
+    subs: list[Any] = field(default_factory=list)
+    buffer: list[dict[str, Any]] = field(default_factory=list)
+    flush_task: asyncio.Task[None] | None = None
+    status: dict[str, Any] = field(default_factory=lambda: {
+        "running": False,
+        "last_run_at": None,
+        "last_error": None,
+        "readings_in": 0,
+        "readings_out": 0,
+        "alarms_raised": 0,
+    })
+
+
+def _to_dict(r: TagReading) -> dict[str, Any]:
+    return {
+        "tag_id": r.tag_id,
+        "tag_name": r.tag_id,
+        "device_id": r.device_id,
+        "value": r.value,
+        "timestamp": r.timestamp_utc.timestamp(),
+        "quality": r.quality.value,
+        "unit": r.unit,
+    }
+
+
+class WorkflowRunner:
+    def __init__(
+        self,
+        bus: NATSBus,
+        asset_db: AssetDB,
+        connectors: dict[str, Any],
+        batch_window_s: float = 1.0,
+    ) -> None:
+        self._bus = bus
+        self._asset_db = asset_db
+        self._connectors = connectors
+        self._window = batch_window_s
+        self._slots: dict[str, _Slot] = {}
+
+    async def start(self, seed: list[WorkflowConfig] | None = None) -> None:
+        """Load workflows from the store; seed from config on first boot."""
+        if seed and not self._asset_db.list_workflows():
+            for cfg in seed:
+                self._asset_db.save_workflow(cfg)
+        for cfg, _ui in self._asset_db.list_workflows():
+            await self._add(cfg)
+
+    async def stop(self) -> None:
+        for wf_id in list(self._slots):
+            await self._remove_slot(wf_id)
+
+    def status(self, workflow_id: str) -> dict[str, Any]:
+        slot = self._slots.get(workflow_id)
+        return dict(slot.status) if slot else {"running": False}
+
+    async def reload(self, workflow_id: str) -> None:
+        await self._remove_slot(workflow_id)
+        found = self._asset_db.get_workflow(workflow_id)
+        if found:
+            await self._add(found[0])
+
+    async def remove(self, workflow_id: str) -> None:
+        await self._remove_slot(workflow_id)
+
+    async def _add(self, cfg: WorkflowConfig) -> None:
+        # disabled workflows get no slot: engine.execute() would pass raw
+        # readings through unchanged and leak them to destinations
+        if not cfg.enabled:
+            return
+        try:
+            slot = _Slot(engine=WorkflowEngine(cfg))
+        except ValueError:
+            _log.exception("workflow.invalid", workflow_id=cfg.id)
+            return
+        for src in cfg.sources:
+            device_id, _, tag = src.partition(".")
+            if not tag:
+                _log.warning("workflow.bad_source", workflow_id=cfg.id, source=src)
+                continue
+            subject = self._bus.subject("enriched", device_id, tag)
+            slot.subs.append(
+                await self._bus.subscribe(subject, self._on_reading(slot))
+            )
+        slot.flush_task = asyncio.create_task(
+            self._flush_loop(cfg, slot), name=f"workflow:{cfg.id}"
+        )
+        slot.status["running"] = True
+        self._slots[cfg.id] = slot
+
+    async def _remove_slot(self, workflow_id: str) -> None:
+        slot = self._slots.pop(workflow_id, None)
+        if not slot:
+            return
+        if slot.flush_task:
+            slot.flush_task.cancel()
+            await asyncio.gather(slot.flush_task, return_exceptions=True)
+        for sub in slot.subs:
+            try:
+                await sub.unsubscribe()
+            except Exception:
+                pass
+
+    def _on_reading(self, slot: _Slot) -> Any:
+        async def _cb(reading: TagReading) -> None:
+            slot.buffer.append(_to_dict(reading))
+            slot.status["readings_in"] += 1
+
+        return _cb
+
+    async def _flush_loop(self, cfg: WorkflowConfig, slot: _Slot) -> None:
+        while True:
+            await asyncio.sleep(self._window)
+            if not slot.buffer:
+                continue
+            batch, slot.buffer = slot.buffer, []
+            try:
+                out = await slot.engine.execute(batch)
+                slot.status["last_error"] = None
+            except Exception as exc:  # stop_workflow policy re-raises
+                slot.status["last_error"] = str(exc)
+                _log.exception("workflow.execute_error", workflow_id=cfg.id)
+                continue  # keep subscription; next batch retries
+            slot.status["last_run_at"] = datetime.now(timezone.utc).isoformat()
+            slot.status["readings_out"] += len(out)
+            self._persist_alarms(cfg, slot, out)
+            for dest in cfg.destinations:
+                mgr = self._connectors.get(dest)
+                if mgr:
+                    await mgr.push(out)
+
+    def _persist_alarms(
+        self, cfg: WorkflowConfig, slot: _Slot, readings: list[dict[str, Any]]
+    ) -> None:
+        for r in readings:
+            alarm = r.get("alarm")
+            if not alarm:
+                continue
+            severity = alarm.get("severity", "medium")
+            if severity not in _VALID_SEVERITIES:
+                severity = "medium"
+            message = str(alarm.get("message", "workflow alarm"))
+            tag_id = str(r.get("tag_id", "unknown"))
+            try:
+                conn = self._asset_db.conn
+                # one active alarm per tag — messages embed the live value,
+                # so message-based dedupe would flood
+                dupe = conn.execute(
+                    "SELECT 1 FROM alarms WHERE tag_id = ? "
+                    "AND state = 'active' LIMIT 1",
+                    (tag_id,),
+                ).fetchone()
+                if dupe:
+                    continue
+                conn.execute(
+                    "INSERT INTO alarms (id, tag_id, device_id, severity, "
+                    "category, message, trigger_value, threshold, state, "
+                    "created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        str(uuid.uuid4()),
+                        tag_id,
+                        str(r.get("device_id", "unknown")),
+                        severity,
+                        "process",
+                        message,
+                        r.get("value"),
+                        alarm.get("threshold", 0.0),
+                        "active",
+                        datetime.now(timezone.utc).isoformat(),
+                    ),
+                )
+                conn.commit()
+                slot.status["alarms_raised"] += 1
+            except Exception:
+                _log.exception("workflow.alarm_persist_error", workflow_id=cfg.id)

@@ -35,6 +35,7 @@ class RAGRetriever:
     def __init__(self, config: EmbeddingConfig) -> None:
         self.config = config
         self._store: list[dict[str, Any]] = []
+        self._model: Any = None
 
     async def ingest(self, text: str, metadata: dict[str, Any] | None = None) -> int:
         chunks = _chunk_text(text, chunk_size=500, overlap=50)
@@ -70,7 +71,40 @@ class RAGRetriever:
         ]
 
     async def _embed(self, texts: list[str]) -> list[list[float]]:
-        raise NotImplementedError("Override in tests or subclass")
+        import asyncio
+
+        if self._model is None:
+            # lazy: sentence-transformers drags in torch; only load on use
+            from sentence_transformers import SentenceTransformer
+
+            self._model = await asyncio.to_thread(
+                SentenceTransformer, self.config.model_name
+            )
+        embeddings = await asyncio.to_thread(
+            self._model.encode, texts, batch_size=self.config.batch_size
+        )
+        return [list(map(float, e)) for e in embeddings]
+
+    async def ingest_dir(self, knowledge_dir: str | Any) -> int:
+        """Ingest every .md/.txt under knowledge_dir (skills/ excluded —
+        skills are indexed via the system prompt, not RAG)."""
+        from pathlib import Path
+
+        total = 0
+        root = Path(knowledge_dir)
+        if not root.is_dir():
+            return 0
+        for path in sorted(root.rglob("*")):
+            if path.suffix not in (".md", ".txt") or "skills" in path.parts:
+                continue
+            try:
+                total += await self.ingest(
+                    path.read_text(errors="replace"),
+                    metadata={"source": path.name},
+                )
+            except Exception:
+                log.exception("rag_ingest_failed", file=str(path))
+        return total
 
     @property
     def doc_count(self) -> int:

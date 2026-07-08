@@ -1,6 +1,8 @@
 # RunPilot
 
-Edge-compute SCADA platform for smart factories.
+Edge-compute SCADA platform for smart factories — 8 PLC protocols out of the
+box, a visual workflow builder, and an AI assistant with tool calling, all
+running on the edge device itself.
 
 ## Quick start
 
@@ -8,45 +10,94 @@ Edge-compute SCADA platform for smart factories.
 # install (requires Python 3.11+)
 uv sync --all-extras
 
-# run
-./run.sh
+# build the web UI (Node 20+, build-time only)
+cd frontend && npm install && npm run build && cd ..
 
-# or manually
+# run — serves API + UI on :8080 (needs NATS: docker compose up nats)
 runpilot start -c config/runpilot.yaml
 ```
+
+Open http://localhost:8080, log in (`admin` / `$RUNPILOT_ADMIN_PASSWORD`;
+auto-generated and logged on first boot if unset), and build workflows
+visually: drag device tags → transforms → connectors, deploy, watch live
+counters.
 
 ## Tests
 
 ```bash
-uv run pytest
+uv run pytest                     # backend
+cd frontend && npx vitest run     # graph serialization
 ```
 
 ## Architecture
 
-RunPilot runs on edge hardware (RPi 4/5, Jetson, industrial PCs) and connects to PLCs via Modbus TCP and OPC-UA. Data flows through a validate → enrich → aggregate pipeline, stores locally in SQLite + DuckDB + LanceDB, and syncs to cloud when connected.
+RunPilot runs on edge hardware (RPi 4/5, Jetson, industrial PCs). Data flows
+through a validate → enrich → aggregate pipeline over NATS, stores locally in
+SQLite + DuckDB, and syncs to cloud when connected. The API + web UI are
+served from the same process (DuckDB is single-process).
 
 ```
-PLC ──► Drivers ──► Pipeline ──► Connectors ──► Cloud
-  (Modbus/OPC-UA)  (validate/    (MQTT/HTTP)   (store-and-forward)
-                    enrich/agg)
-                       │
+PLC ──► Drivers ──► NATS Pipeline ──► Connectors ──► Cloud
+                    (validate/enrich/agg)  (MQTT/HTTP)
+                       │            │
+                       │            ├──► Workflow engine (visual builder)
+                       │            ├──► AI agent (chat, tools, advisories)
+                       │            └──► SSE live feed (web UI)
                     DuckDB (time-series)
-                    SQLite (config/auth/audit)
-                    LanceDB (vectors/AI)
+                    SQLite (assets/alarms/workflows/auth/audit)
 ```
+
+## PLC protocols (beta: simulator/mock-verified, not yet field-tested)
+
+| Protocol | `driver` | Library | Address examples | Notes |
+|---|---|---|---|---|
+| OPC-UA | `opcua` | asyncua | `ns=2;s=Motor.Speed` | subscriptions + cert auth |
+| Modbus TCP | `modbus_tcp` | pymodbus | `40001`, `30001`, `10001`, `1` | register batching |
+| Modbus RTU | `modbus_rtu` | pymodbus[serial] | same | `host: /dev/ttyUSB0`; baud/parity in `extra` |
+| Siemens S7 | `s7` | pys7 (pure Python) | `DB1,R40`, `M54.4`, `IW22` | S7-300/400/1200/1500; multi-var reads |
+| EtherNet/IP | `ethernet_ip` | pycomm3 | `Program:Main.Counter`, `MyTag` | ControlLogix/CompactLogix |
+| MELSEC MC | `melsec` | pymcprotocol | `D100`, `M100`, `X10` | Q/L/iQ-R; port from GX Works required |
+| Omron FINS | `fins` | stdlib UDP codec | `DM100`, `CIO50`, `W10` | word areas; node = last IP octet |
+| MQTT ingest | `mqtt` | aiomqtt | `topic` or `topic:$.json.path` | push/cache; numeric/bool payloads |
+
+Connection parameters go in each device's `extra:` dict — see the commented
+examples in [config/runpilot.yaml](config/runpilot.yaml).
+
+## Visual workflow builder
+
+The web UI edits `WorkflowConfig` graphs on a React Flow canvas: sources are
+device tags, transforms come from `TRANSFORM_REGISTRY` (rolling average,
+threshold check, deadband, unit convert, …), destinations are connectors.
+Deploy validates (unknown transforms, cycles, unknown destinations) and
+hot-reloads the runner; threshold breaches create deduplicated alarms.
+Workflows persist in SQLite; the YAML `workflows:` section seeds first boot.
+
+## AI agent (edge runtime)
+
+`POST /api/ai/chat` streams a tool-calling agent over SSE. Cloud-first chain:
+Claude (via litellm, `ANTHROPIC_API_KEY` env) → local Ollama → rule-based
+advisories when fully offline. Tools: timeseries queries, asset tree, alarms,
+production/OEE summary, anomaly stats, knowledge search (RAG), workflow
+status — plus confirm-gated mutations (acknowledge alarm, PLC write through
+WriteGuard). Skills are markdown playbooks in `knowledge/skills/`; four ship
+by default (vibration triage, OEE analysis, Modbus commissioning, alarm-flood
+triage). An optional background advisor (`ai.agent.proactive_advisories`)
+turns statistical anomalies into info-level alarms.
 
 ### Modules
 
 | Module | Path | Purpose |
 |--------|------|---------|
+| Runtime | `src/runpilot/runtime.py` | Composition root — wires drivers→bus→pipeline→API |
 | Config | `src/runpilot/config/` | YAML schema, validation, device config |
-| Drivers | `src/runpilot/drivers/` | Modbus TCP, OPC-UA, connection manager with backoff |
+| Drivers | `src/runpilot/drivers/` | 8 protocols, registry, connection manager with backoff |
 | Models | `src/runpilot/models/` | ISA-95 assets, alarm state machine, OEE |
-| Pipeline | `src/runpilot/pipeline/` | Validator, enricher, aggregator, protobuf bus |
+| Pipeline | `src/runpilot/pipeline/` | Validator, enricher, aggregator, recorder, protobuf bus |
 | Security | `src/runpilot/security/` | bcrypt auth, RBAC, audit log, PLC write guard |
-| Workflow | `src/runpilot/workflow/` | YAML DAG engine, 8 built-in transforms |
-| AI | `src/runpilot/ai/` | Anomaly detection, LLM fallback chain, RAG |
-| API | `src/runpilot/api/` | FastAPI + SSE, auth middleware |
+| Workflow | `src/runpilot/workflow/` | DAG engine, transforms + schemas, bus-fed runner |
+| AI | `src/runpilot/ai/` | Agent loop + tools + skills, anomaly detection, LLM chain, RAG |
+| API | `src/runpilot/api/` | FastAPI + SSE, auth middleware, workflow/AI routes, static UI |
+| Frontend | `frontend/` | React Flow workflow builder (Vite → static bundle) |
 | Edge | `src/runpilot/edge/` | Bandwidth governor, retention, watchdog, HW profiles |
 | Sync | `src/runpilot/sync/` | Store-and-forward queue, delta sync, backup/restore |
 | Connectors | `src/runpilot/connectors/` | MQTT, HTTP push, ring buffer + WAL |

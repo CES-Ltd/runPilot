@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import time
 from collections import OrderedDict
+from dataclasses import dataclass, field
 from string import Template
 from typing import Any
 
@@ -13,6 +15,38 @@ from runpilot.config.schema import AIConfig
 from runpilot.config.schema import LLMProvider as LLMProviderEnum
 
 log = structlog.get_logger()
+
+# litellm speaks one dialect for every provider; prefix maps enum → model id
+_PROVIDER_PREFIX: dict[LLMProviderEnum, str] = {
+    LLMProviderEnum.ollama: "ollama/",
+    LLMProviderEnum.anthropic: "anthropic/",
+    LLMProviderEnum.openai: "openai/",
+    LLMProviderEnum.litellm: "",  # model already fully qualified
+}
+
+
+def _litellm_model(provider: LLMProviderEnum, model: str) -> str:
+    return _PROVIDER_PREFIX.get(provider, "") + model
+
+
+@dataclass
+class ToolCall:
+    id: str
+    name: str
+    args: dict[str, Any]
+
+
+@dataclass
+class ChatResult:
+    content: str
+    tool_calls: list[ToolCall] = field(default_factory=list)
+    degraded: bool = False  # rule-based floor answered (no LLM reachable)
+    raw_message: dict[str, Any] | None = None
+
+    def as_assistant_message(self) -> dict[str, Any]:
+        if self.raw_message:
+            return self.raw_message
+        return {"role": "assistant", "content": self.content}
 
 PROMPT_TEMPLATES: dict[str, str] = {
     "anomaly_explanation": (
@@ -102,7 +136,102 @@ class LLMService:
         max_tokens: int,
         timeout: float,
     ) -> str:
-        raise NotImplementedError("Override in tests or subclass")
+        import litellm  # lazy: fat import, only present with the [ai] extra
+
+        resp = await litellm.acompletion(
+            model=_litellm_model(provider, model),
+            messages=[{"role": "user", "content": prompt}],
+            temperature=temperature,
+            max_tokens=max_tokens,
+            timeout=timeout,
+            num_retries=1,
+        )
+        return resp.choices[0].message.content or ""
+
+    # ── Tool-calling chat (agent runtime) ─────────────────────────
+
+    async def chat(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]] | None = None,
+        max_tokens: int = 1024,
+    ) -> ChatResult:
+        """Cloud-first chain: Claude → local model → rule-based floor.
+
+        Inverted order vs generate(): small local models are unreliable
+        tool-callers, so the cloud goes first for agent turns.
+        """
+        self._last_use = time.monotonic()
+        cfg = self.config.llm
+        chain: list[tuple[LLMProviderEnum, str]] = []
+        cloud = (
+            (cfg.cloud_provider, cfg.cloud_model)
+            if cfg.cloud_provider and cfg.cloud_model
+            else None
+        )
+        local = (cfg.provider, cfg.model)
+        cloud_first = getattr(self.config, "agent", None)
+        cloud_first = cloud_first.cloud_first if cloud_first else True
+        if cloud and cloud_first:
+            chain = [cloud, local]
+        elif cloud:
+            chain = [local, cloud]
+        else:
+            chain = [local]
+
+        for provider, model in chain:
+            try:
+                return await self._chat_provider(
+                    provider, model, messages, tools or [],
+                    cfg.temperature, max_tokens, cfg.timeout_s,
+                )
+            except Exception:
+                log.warning("chat_provider_failed", provider=provider.value,
+                            model=model)
+
+        last_user = next(
+            (m["content"] for m in reversed(messages) if m.get("role") == "user"),
+            "",
+        )
+        return ChatResult(content=self._rule_based(last_user), degraded=True)
+
+    async def _chat_provider(
+        self,
+        provider: LLMProviderEnum,
+        model: str,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]],
+        temperature: float,
+        max_tokens: int,
+        timeout: float,
+    ) -> ChatResult:
+        import litellm
+
+        kwargs: dict[str, Any] = {
+            "model": _litellm_model(provider, model),
+            "messages": messages,
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+            "timeout": timeout,
+            "num_retries": 1,
+        }
+        if tools:
+            kwargs["tools"] = tools
+        resp = await litellm.acompletion(**kwargs)
+        msg = resp.choices[0].message
+        tool_calls = [
+            ToolCall(
+                id=tc.id,
+                name=tc.function.name,
+                args=json.loads(tc.function.arguments or "{}"),
+            )
+            for tc in (msg.tool_calls or [])
+        ]
+        return ChatResult(
+            content=msg.content or "",
+            tool_calls=tool_calls,
+            raw_message=msg.model_dump(),
+        )
 
     def _rule_based(
         self, prompt: str, context: dict[str, Any] | None = None

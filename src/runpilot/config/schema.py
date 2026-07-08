@@ -15,8 +15,25 @@ from pydantic import BaseModel, Field, SecretStr, field_validator, model_validat
 class DriverType(str, Enum):
     opcua = "opcua"
     modbus_tcp = "modbus_tcp"
+    modbus_rtu = "modbus_rtu"
     s7 = "s7"
     ethernet_ip = "ethernet_ip"
+    melsec = "melsec"
+    fins = "fins"
+    mqtt = "mqtt"
+
+
+# Default port per protocol; None = no sensible default exists
+_DEFAULT_PORTS: dict[DriverType, int | None] = {
+    DriverType.opcua: 4840,
+    DriverType.modbus_tcp: 502,
+    DriverType.modbus_rtu: None,  # host is a serial device path
+    DriverType.s7: 102,
+    DriverType.ethernet_ip: 44818,
+    DriverType.melsec: None,  # MC-protocol port is assigned in GX Works
+    DriverType.fins: 9600,
+    DriverType.mqtt: 1883,
+}
 
 
 class ByteOrder(str, Enum):
@@ -81,13 +98,23 @@ class DeviceConfig(BaseModel):
     name: str
     driver: DriverType
     host: str
-    port: int = Field(ge=1, le=65535)
+    port: int | None = Field(default=None, ge=1, le=65535)
     enabled: bool = True
     byte_order: ByteOrder = ByteOrder.big
     poll_groups: list[PollGroup] = Field(default_factory=list)
     opcua_security_policy: str | None = None
     opcua_certificate: str | None = None
     extra: dict[str, Any] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def default_port(self) -> DeviceConfig:
+        if self.port is None:
+            self.port = _DEFAULT_PORTS.get(self.driver)
+        if self.port is None and self.driver == DriverType.melsec:
+            raise ValueError(
+                "melsec has no default port — set the port configured in GX Works"
+            )
+        return self
 
 
 # ── Connector config ──────────────────────────────────────────────
@@ -181,11 +208,23 @@ class AnomalyConfig(BaseModel):
     isolation_forest_interval_s: int = 300
 
 
+class AgentConfig(BaseModel):
+    enabled: bool = True
+    cloud_first: bool = True  # tool-calling chain order (cloud → local → rules)
+    max_tool_iterations: int = 5
+    max_history_messages: int = 12
+    max_tool_result_chars: int = 4000
+    pending_action_ttl_s: int = 300
+    proactive_advisories: bool = False
+    advisory_cooldown_s: int = 600
+
+
 class AIConfig(BaseModel):
     enabled: bool = True
     llm: LLMConfig = Field(default_factory=LLMConfig)
     embedding: EmbeddingConfig = Field(default_factory=EmbeddingConfig)
     anomaly: AnomalyConfig = Field(default_factory=AnomalyConfig)
+    agent: AgentConfig = Field(default_factory=AgentConfig)
     vector_db_path: str = "data/lancedb"
     knowledge_dir: str = "knowledge/"
     idle_unload_s: int = 300

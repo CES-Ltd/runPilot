@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections import defaultdict, deque
+from collections import deque
 from typing import Any
 
 
@@ -34,9 +34,10 @@ async def rolling_average(
     readings: list[dict[str, Any]], params: dict[str, Any]
 ) -> list[dict[str, Any]]:
     window = params.get("window_size", 5)
-    state: dict[str, deque] = params.setdefault("_state", defaultdict(deque))
+    # engine pre-seeds _state with a plain dict — don't index like a defaultdict
+    state: dict[str, deque] = params.setdefault("_state", {})
     for r in readings:
-        buf = state[r["tag_id"]]
+        buf = state.setdefault(r["tag_id"], deque())
         buf.append(r["value"])
         if len(buf) > window:
             buf.popleft()
@@ -73,6 +74,7 @@ async def threshold_check(
             r["alarm"] = {
                 "severity": severity,
                 "message": f"Value {r['value']} outside [{lo}, {hi}]",
+                "threshold": hi if r["value"] > hi else lo,
             }
     return readings
 
@@ -96,6 +98,7 @@ async def rate_of_change(
                     r["alarm"] = {
                         "severity": "high",
                         "message": f"Rate {roc:.2f} exceeds {max_rate}",
+                        "threshold": max_rate,
                     }
         state[tid] = {"val": r["value"], "ts": ts}
     return readings
@@ -127,4 +130,69 @@ TRANSFORM_REGISTRY: dict[str, Any] = {
     "rate_of_change": rate_of_change,
     "interpolate": interpolate,
     "rename": rename,
+}
+
+_SEVERITIES = ["critical", "high", "medium", "low", "info"]
+
+# Param descriptors for the workflow-builder UI. One source of truth:
+# a new transform added here shows up in the palette automatically.
+TRANSFORM_SCHEMAS: dict[str, dict[str, Any]] = {
+    "unit_convert": {
+        "label": "Unit Convert",
+        "description": "value = value * factor + offset",
+        "params": [
+            {"name": "factor", "type": "number", "default": 1.0},
+            {"name": "offset", "type": "number", "default": 0.0},
+        ],
+    },
+    "deadband_filter": {
+        "label": "Deadband Filter",
+        "description": "Drop readings that changed less than the deadband",
+        "params": [
+            {"name": "deadband", "type": "number", "required": True},
+        ],
+    },
+    "rolling_average": {
+        "label": "Rolling Average",
+        "description": "Smooth values over a sliding window per tag",
+        "params": [
+            {"name": "window_size", "type": "number", "default": 5},
+        ],
+    },
+    "aggregate": {
+        "label": "Aggregate",
+        "description": "Collapse the batch to min/max/mean/count",
+        "params": [],
+    },
+    "threshold_check": {
+        "label": "Threshold Check",
+        "description": "Attach an alarm when value leaves [lo, hi]",
+        "params": [
+            {"name": "lo", "type": "number"},
+            {"name": "hi", "type": "number"},
+            {"name": "severity", "type": "select", "options": _SEVERITIES,
+             "default": "medium"},
+        ],
+    },
+    "rate_of_change": {
+        "label": "Rate of Change",
+        "description": "Attach a high alarm when |dv/dt| exceeds max_rate",
+        "params": [
+            {"name": "max_rate", "type": "number", "required": True},
+        ],
+    },
+    "interpolate": {
+        "label": "Interpolate",
+        "description": "Fill gaps (currently pass-through)",
+        "params": [
+            {"name": "max_gap_s", "type": "number", "default": 60},
+        ],
+    },
+    "rename": {
+        "label": "Rename Tags",
+        "description": "Map tag ids to new names",
+        "params": [
+            {"name": "mapping", "type": "dict", "default": {}},
+        ],
+    },
 }

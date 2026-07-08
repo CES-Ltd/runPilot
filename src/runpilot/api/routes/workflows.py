@@ -1,0 +1,229 @@
+"""Workflow CRUD routes — the backend of the visual workflow builder."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from fastapi import APIRouter, Depends, Request
+from fastapi.responses import JSONResponse
+from pydantic import ValidationError
+
+from runpilot.config.schema import WorkflowConfig
+from runpilot.security.rbac import Permission, require_permission
+from runpilot.workflow.engine import WorkflowEngine
+from runpilot.workflow.transforms import TRANSFORM_REGISTRY, TRANSFORM_SCHEMAS
+
+router = APIRouter(tags=["workflows"])
+
+
+def _runner(request: Request) -> Any:
+    return getattr(request.app.state, "runner", None)
+
+
+def _status(runner: Any, workflow_id: str) -> dict[str, Any]:
+    return runner.status(workflow_id) if runner else {}
+
+
+def _shape(cfg: WorkflowConfig, ui: dict, runner: Any) -> dict[str, Any]:
+    return {
+        "config": cfg.model_dump(),
+        "ui": ui,
+        "status": _status(runner, cfg.id),
+    }
+
+
+@router.get(
+    "/api/workflows/transforms",  # must be declared before /{workflow_id}
+    dependencies=[Depends(require_permission(Permission.view_data))],
+)
+async def list_transforms() -> JSONResponse:
+    return JSONResponse({
+        "transforms": [
+            {"type": name, **TRANSFORM_SCHEMAS.get(name, {"label": name, "params": []})}
+            for name in TRANSFORM_REGISTRY
+        ]
+    })
+
+
+@router.get(
+    "/api/workflows",
+    dependencies=[Depends(require_permission(Permission.view_data))],
+)
+async def list_workflows(request: Request) -> JSONResponse:
+    runner = _runner(request)
+    return JSONResponse([
+        _shape(cfg, ui, runner)
+        for cfg, ui in request.app.state.asset_db.list_workflows()
+    ])
+
+
+@router.get(
+    "/api/workflows/{workflow_id}",
+    dependencies=[Depends(require_permission(Permission.view_data))],
+)
+async def get_workflow(request: Request, workflow_id: str) -> JSONResponse:
+    found = request.app.state.asset_db.get_workflow(workflow_id)
+    if not found:
+        return JSONResponse({"detail": "Not found"}, status_code=404)
+    cfg, ui = found
+    return JSONResponse(_shape(cfg, ui, _runner(request)))
+
+
+def _validate(cfg: WorkflowConfig, request: Request) -> str | None:
+    """Return an error message, or None if the workflow is deployable."""
+    unknown = sorted({t.type for t in cfg.transforms} - set(TRANSFORM_REGISTRY))
+    if unknown:
+        return f"Unknown transform types: {', '.join(unknown)}"
+    ids = {t.id for t in cfg.transforms}
+    bad_inputs = sorted({
+        i for t in cfg.transforms for i in t.inputs if i not in ids
+    })
+    if bad_inputs:
+        return f"Transform inputs reference unknown ids: {', '.join(bad_inputs)}"
+    try:
+        WorkflowEngine(cfg)  # topo-sort catches cycles
+    except ValueError as e:
+        return str(e)
+    known_dest = set(getattr(request.app.state, "connectors", {}) or {}) | {
+        c.id for c in request.app.state.config.connectors
+    }
+    bad_dest = sorted(set(cfg.destinations) - known_dest)
+    if bad_dest:
+        return f"Unknown destinations: {', '.join(bad_dest)}"
+    return None
+
+
+@router.put(
+    "/api/workflows/{workflow_id}",
+    dependencies=[Depends(require_permission(Permission.manage_workflows))],
+)
+async def save_workflow(request: Request, workflow_id: str) -> JSONResponse:
+    body = await request.json()
+    try:
+        cfg = WorkflowConfig.model_validate(body.get("config") or {})
+    except ValidationError as e:
+        return JSONResponse({"detail": e.errors()}, status_code=422)
+    if cfg.id != workflow_id:
+        return JSONResponse(
+            {"detail": f"Path id {workflow_id!r} != config id {cfg.id!r}"},
+            status_code=400,
+        )
+    error = _validate(cfg, request)
+    if error:
+        return JSONResponse({"detail": error}, status_code=400)
+
+    asset_db = request.app.state.asset_db
+    before = asset_db.get_workflow(workflow_id)
+    asset_db.save_workflow(cfg, body.get("ui") or {})
+    request.app.state.audit.log_event(
+        user_id=request.state.user.id,
+        action="workflow_save",
+        target=workflow_id,
+        before=before[0].model_dump() if before else None,
+        after=cfg.model_dump(),
+    )
+    runner = _runner(request)
+    if runner:
+        await runner.reload(workflow_id)
+    return JSONResponse({
+        **_shape(cfg, body.get("ui") or {}, runner),
+        "deployed": runner is not None,
+    })
+
+
+@router.delete(
+    "/api/workflows/{workflow_id}",
+    dependencies=[Depends(require_permission(Permission.manage_workflows))],
+)
+async def delete_workflow(request: Request, workflow_id: str) -> JSONResponse:
+    asset_db = request.app.state.asset_db
+    before = asset_db.get_workflow(workflow_id)
+    if not before:
+        return JSONResponse({"detail": "Not found"}, status_code=404)
+    asset_db.delete_workflow(workflow_id)
+    request.app.state.audit.log_event(
+        user_id=request.state.user.id,
+        action="workflow_delete",
+        target=workflow_id,
+        before=before[0].model_dump(),
+    )
+    runner = _runner(request)
+    if runner:
+        await runner.remove(workflow_id)
+    return JSONResponse({"detail": "deleted"})
+
+
+async def _set_enabled(
+    request: Request, workflow_id: str, enabled: bool
+) -> JSONResponse:
+    asset_db = request.app.state.asset_db
+    found = asset_db.get_workflow(workflow_id)
+    if not found:
+        return JSONResponse({"detail": "Not found"}, status_code=404)
+    cfg, ui = found
+    before = cfg.model_dump()
+    cfg.enabled = enabled
+    asset_db.save_workflow(cfg, ui)
+    request.app.state.audit.log_event(
+        user_id=request.state.user.id,
+        action="workflow_enable" if enabled else "workflow_disable",
+        target=workflow_id,
+        before=before,
+        after=cfg.model_dump(),
+    )
+    runner = _runner(request)
+    if runner:
+        await runner.reload(workflow_id)
+    return JSONResponse(_shape(cfg, ui, runner))
+
+
+@router.post(
+    "/api/workflows/{workflow_id}/enable",
+    dependencies=[Depends(require_permission(Permission.manage_workflows))],
+)
+async def enable_workflow(request: Request, workflow_id: str) -> JSONResponse:
+    return await _set_enabled(request, workflow_id, True)
+
+
+@router.post(
+    "/api/workflows/{workflow_id}/disable",
+    dependencies=[Depends(require_permission(Permission.manage_workflows))],
+)
+async def disable_workflow(request: Request, workflow_id: str) -> JSONResponse:
+    return await _set_enabled(request, workflow_id, False)
+
+
+@router.get(
+    "/api/palette",
+    dependencies=[Depends(require_permission(Permission.view_data))],
+)
+async def palette(request: Request) -> JSONResponse:
+    """Node palette for the builder: devices+tags, connectors, driver state."""
+    cfg = request.app.state.config
+    manager = getattr(request.app.state, "driver_manager", None)
+    devices = []
+    for d in cfg.devices:
+        driver = manager.get_driver(d.id) if manager else None
+        devices.append({
+            "id": d.id,
+            "name": d.name,
+            "driver": d.driver.value,
+            "state": driver.state.value if driver else "unknown",
+            "tags": [
+                {
+                    "name": t.name,
+                    "unit": t.unit,
+                    "data_type": t.data_type,
+                    "writable": t.writable,
+                }
+                for g in d.poll_groups
+                for t in g.tags
+            ],
+        })
+    return JSONResponse({
+        "devices": devices,
+        "connectors": [
+            {"id": c.id, "type": c.type.value, "enabled": c.enabled}
+            for c in cfg.connectors
+        ],
+    })

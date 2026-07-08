@@ -1,3 +1,11 @@
+# frontend build stage — Node is build-time only, nothing lands on the edge
+FROM node:20-alpine AS fe
+WORKDIR /fe
+COPY frontend/package.json frontend/package-lock.json* ./
+RUN npm install
+COPY frontend/ .
+RUN npm run build -- --outDir dist
+
 FROM python:3.11-slim AS base
 
 RUN adduser --system --no-create-home runpilot
@@ -9,6 +17,7 @@ RUN pip install --no-cache-dir .
 COPY src/ src/
 COPY config/ config/
 COPY proto/ proto/
+COPY --from=fe /fe/dist src/runpilot/api/static
 
 RUN pip install --no-cache-dir . && \
     python -m grpc_tools.protoc \

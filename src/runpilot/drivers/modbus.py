@@ -1,4 +1,10 @@
-"""Modbus TCP driver — pymodbus 3.x async."""
+"""Modbus TCP + RTU driver — pymodbus 3.x async.
+
+RTU: set driver=modbus_rtu, host=/dev/ttyUSB0; baudrate/parity/stopbits in
+extra. One DeviceConfig per serial port.
+# ponytail: multi-drop (several unit_ids sharing one RS-485 bus) needs a
+# shared client — add when a second unit_id on one port shows up.
+"""
 
 from __future__ import annotations
 
@@ -10,7 +16,7 @@ from typing import Any
 from pymodbus.client import AsyncModbusTcpClient
 from pymodbus.exceptions import ModbusException
 
-from runpilot.config.schema import ByteOrder, DeviceConfig, TagConfig
+from runpilot.config.schema import ByteOrder, DeviceConfig, DriverType, TagConfig
 from runpilot.drivers.base import (
     ConnectionState,
     DriverCapabilities,
@@ -143,14 +149,28 @@ class ModbusDriver:
 
     async def connect(self) -> None:
         self._state = ConnectionState.CONNECTING
-        self._client = AsyncModbusTcpClient(self._config.host, port=self._config.port)
+        if self._config.driver == DriverType.modbus_rtu:
+            from pymodbus.client import AsyncModbusSerialClient
+
+            extra = self._config.extra
+            self._client = AsyncModbusSerialClient(
+                port=self._config.host,  # serial device path, e.g. /dev/ttyUSB0
+                baudrate=extra.get("baudrate", 9600),
+                parity=extra.get("parity", "N"),
+                stopbits=extra.get("stopbits", 1),
+                bytesize=extra.get("bytesize", 8),
+            )
+        else:
+            self._client = AsyncModbusTcpClient(
+                self._config.host, port=self._config.port
+            )
         ok = await self._client.connect()
         if ok:
             self._state = ConnectionState.CONNECTED
         else:
             self._state = ConnectionState.DISCONNECTED
             raise ConnectionError(
-                f"Modbus TCP connect failed: {self._config.host}:{self._config.port}"
+                f"Modbus connect failed: {self._config.host}:{self._config.port}"
             )
 
     async def disconnect(self) -> None:
@@ -292,6 +312,8 @@ class ModbusDriver:
             supports_subscription=False,
             supports_write=True,
             supports_browse=False,
-            max_concurrent_reads=4,
-            protocols=["modbus_tcp"],
+            max_concurrent_reads=1
+            if self._config.driver == DriverType.modbus_rtu
+            else 4,
+            protocols=[self._config.driver.value],
         )

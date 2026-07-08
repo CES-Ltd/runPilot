@@ -7,22 +7,11 @@ from collections.abc import Awaitable, Callable
 
 import structlog
 
-from runpilot.config.schema import DeviceConfig, DriverType, PollGroup, RunPilotConfig
+from runpilot.config.schema import PollGroup, RunPilotConfig
 from runpilot.drivers.base import ConnectionState, PLCDriver, TagReading
+from runpilot.drivers.registry import make_driver
 
 _log = structlog.get_logger()
-
-
-def _make_driver(dev: DeviceConfig) -> PLCDriver:
-    if dev.driver == DriverType.opcua:
-        from runpilot.drivers.opcua import OpcUaDriver
-
-        return OpcUaDriver(dev)  # type: ignore[return-value]
-    if dev.driver == DriverType.modbus_tcp:
-        from runpilot.drivers.modbus import ModbusDriver
-
-        return ModbusDriver(dev)  # type: ignore[return-value]
-    raise NotImplementedError(f"Driver not implemented: {dev.driver}")
 
 
 class DriverManager:
@@ -53,7 +42,7 @@ class DriverManager:
         self._running = True
         for dev in self._config.devices:
             if dev.enabled:
-                self._drivers[dev.id] = _make_driver(dev)
+                self._drivers[dev.id] = make_driver(dev)
                 self._mgmt_tasks[dev.id] = asyncio.create_task(
                     self._manage_device(dev.id), name=f"mgmt:{dev.id}"
                 )
@@ -74,10 +63,17 @@ class DriverManager:
     async def reload_config(self, new_config: RunPilotConfig) -> None:
         """Validate-before-swap hot reload. Never partial apply."""
         # new_config already Pydantic-validated by caller
-        old_ids = set(self._drivers)
+        old_devs = {d.id: d for d in self._config.devices if d.enabled}
         new_ids = {d.id for d in new_config.devices if d.enabled}
+        # modified same-id devices are restarted (remove + add)
+        modified = {
+            d.id for d in new_config.devices
+            if d.enabled
+            and d.id in old_devs
+            and d.model_dump() != old_devs[d.id].model_dump()
+        }
 
-        for dev_id in old_ids - new_ids:
+        for dev_id in (set(self._drivers) - new_ids) | modified:
             task = self._mgmt_tasks.pop(dev_id, None)
             if task:
                 task.cancel()
@@ -91,7 +87,13 @@ class DriverManager:
 
         for dev in new_config.devices:
             if dev.enabled and dev.id not in self._drivers:
-                self._drivers[dev.id] = _make_driver(dev)
+                try:
+                    self._drivers[dev.id] = make_driver(dev)
+                except Exception:
+                    # one bad device must not abort the whole reload;
+                    # startup path stays loud/fail-fast
+                    _log.exception("driver.reload_create_failed", device_id=dev.id)
+                    continue
                 self._mgmt_tasks[dev.id] = asyncio.create_task(
                     self._manage_device(dev.id), name=f"mgmt:{dev.id}"
                 )

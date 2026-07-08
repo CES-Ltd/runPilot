@@ -1,0 +1,167 @@
+"""Composition root — wires drivers, pipeline, connectors, and API into one process.
+
+Single process by design: DuckDB is single-process, so the API must live in
+the writer's process. uvicorn owns SIGINT/SIGTERM; serve() returning is the
+shutdown signal and teardown runs in the finally block, producers first.
+"""
+
+from __future__ import annotations
+
+import asyncio
+
+import structlog
+import uvicorn
+
+from runpilot.api.app import create_app
+from runpilot.api.live import LiveFeed
+from runpilot.config.schema import ConnectorType, RunPilotConfig
+from runpilot.connectors.manager import ConnectorManager
+from runpilot.db.sqlite import AssetDB
+from runpilot.db.timeseries import TimeSeriesDB
+from runpilot.drivers.manager import DriverManager
+from runpilot.pipeline.bus import NATSBus
+from runpilot.pipeline.orchestrator import PipelineOrchestrator
+from runpilot.pipeline.recorder import Recorder
+from runpilot.security.audit import AuditLog
+from runpilot.security.auth import AuthDB
+from runpilot.workflow.runner import WorkflowRunner
+
+log = structlog.get_logger()
+
+_NATS_CONNECT_ATTEMPTS = 30
+_NATS_CONNECT_WAIT_S = 2.0
+
+
+def build_connectors(config: RunPilotConfig) -> dict[str, ConnectorManager]:
+    managers: dict[str, ConnectorManager] = {}
+    for c in config.connectors:
+        if not c.enabled:
+            continue
+        if c.type == ConnectorType.mqtt and c.mqtt:
+            from runpilot.connectors.mqtt import MQTTConnector
+
+            conn = MQTTConnector(c.id, c.mqtt)
+        elif c.type == ConnectorType.http_webhook and c.http:
+            from runpilot.connectors.http import HTTPConnector
+
+            conn = HTTPConnector(c.id, c.http)
+        else:
+            log.warning("connector_not_implemented", id=c.id, type=c.type.value)
+            continue
+        managers[c.id] = ConnectorManager(conn, buffer_size=c.buffer_size)
+    return managers
+
+
+async def _connect_bus(config: RunPilotConfig) -> NATSBus:
+    bus = NATSBus(config.pipeline.nats_url)
+    for attempt in range(_NATS_CONNECT_ATTEMPTS):
+        try:
+            await bus.connect()
+            return bus
+        except Exception as exc:
+            log.warning("nats_connect_retry", attempt=attempt, error=str(exc))
+            await asyncio.sleep(_NATS_CONNECT_WAIT_S)
+    raise RuntimeError(f"Cannot reach NATS at {config.pipeline.nats_url}")
+
+
+async def run(
+    config: RunPilotConfig,
+    api_host: str = "0.0.0.0",
+    api_port: int = 8080,
+) -> None:
+    asset_db = AssetDB()
+    asset_db.connect()
+    ts_db = TimeSeriesDB()
+    ts_db.connect()
+    auth_db = AuthDB(session_ttl_s=config.security.session_ttl_s)
+    auth_db.connect()
+    audit = AuditLog(config.security.audit_log_path)
+    audit.connect()
+
+    generated = auth_db.init_default_admin()
+    if generated:
+        log.warning(
+            "admin_password_generated",
+            password=generated,
+            msg="Set RUNPILOT_ADMIN_PASSWORD to avoid this. Change it now.",
+        )
+
+    bus = await _connect_bus(config)
+
+    orchestrator = PipelineOrchestrator(
+        bus, flush_interval_s=config.pipeline.batch_window_s
+    )
+    await orchestrator.start()
+
+    recorder = Recorder(ts_db, flush_interval_s=config.pipeline.batch_window_s)
+    await bus.subscribe("enriched.>", recorder.on_reading)
+    await recorder.start()
+
+    live = LiveFeed()
+    await bus.subscribe("enriched.>", live.on_reading)
+
+    connectors = build_connectors(config)
+    for mgr in connectors.values():
+        await mgr.start()
+
+    runner = WorkflowRunner(
+        bus, asset_db, connectors, batch_window_s=config.pipeline.batch_window_s
+    )
+    await runner.start(seed=config.workflows)
+
+    manager = DriverManager(config)
+    manager.add_callback(lambda r: bus.publish_reading("raw", r))
+    await manager.start()
+
+    app = create_app(
+        config,
+        asset_db,
+        ts_db,
+        auth_db,
+        audit,
+        live=live,
+        connectors=connectors,
+        driver_manager=manager,
+        runner=runner,
+    )
+    advisor = None
+    if config.ai.enabled and config.ai.agent.proactive_advisories and app.state.llm:
+        from runpilot.ai.agent.advisor import AdvisoryService
+
+        advisor = AdvisoryService(bus, app.state.llm, asset_db, config)
+        await advisor.start()
+
+    ingest_task = None
+    if app.state.retriever is not None:
+        async def _ingest() -> None:
+            try:
+                n = await app.state.retriever.ingest_dir(config.ai.knowledge_dir)
+                log.info("rag.startup_ingest", chunks=n)
+            except Exception as exc:  # e.g. [ai] extra not installed
+                log.warning("rag.startup_ingest_skipped", error=str(exc))
+
+        ingest_task = asyncio.create_task(_ingest(), name="rag-ingest")
+
+    server = uvicorn.Server(
+        uvicorn.Config(app, host=api_host, port=api_port, log_config=None)
+    )
+
+    log.info("runpilot.started", api=f"{api_host}:{api_port}",
+             devices=len(config.devices), connectors=len(connectors))
+    try:
+        await server.serve()  # returns when uvicorn catches SIGINT/SIGTERM
+    finally:
+        log.info("runpilot.shutdown")
+        if ingest_task:
+            ingest_task.cancel()
+        if advisor:
+            await advisor.stop()
+        await manager.stop()
+        await runner.stop()
+        await orchestrator.stop()
+        await recorder.stop()
+        for mgr in connectors.values():
+            await mgr.stop()
+        await bus.disconnect()
+        for db in (asset_db, ts_db, auth_db, audit):
+            db.close()

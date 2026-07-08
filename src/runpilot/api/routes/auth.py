@@ -72,11 +72,21 @@ async def login(request: Request) -> JSONResponse:
         target=user.username,
         details={"ip": client_ip},
     )
-    return JSONResponse({
+    response = JSONResponse({
         "token": token,
         "username": user.username,
         "role": user.role.value,
     })
+    # httponly cookie so browser EventSource (SSE) can authenticate;
+    # middleware accepts it for GET only — mutations still need the Bearer header
+    response.set_cookie(
+        "session_token",
+        token,
+        httponly=True,
+        samesite="lax",
+        max_age=request.app.state.config.security.session_ttl_s,
+    )
+    return response
 
 
 @router.post("/logout")
@@ -86,7 +96,9 @@ async def logout(request: Request) -> JSONResponse:
         token = request.cookies.get("session_token", "")
     if token:
         request.app.state.auth_db.expire_session(token)
-    return JSONResponse({"detail": "Logged out"})
+    response = JSONResponse({"detail": "Logged out"})
+    response.delete_cookie("session_token")
+    return response
 
 
 @router.get("/me")

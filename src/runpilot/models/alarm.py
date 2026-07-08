@@ -27,6 +27,7 @@ class AlarmCategory(str, Enum):
     equipment = "equipment"
     safety = "safety"
     quality = "quality"
+    ai_advisory = "ai_advisory"
 
 
 VALID_TRANSITIONS: dict[AlarmState, set[AlarmState]] = {

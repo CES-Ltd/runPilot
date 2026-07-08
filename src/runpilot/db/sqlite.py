@@ -1,0 +1,177 @@
+"""SQLite layer — assets, alarms, production data."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from pathlib import Path
+from typing import Any
+
+from runpilot.models.asset import Asset
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS assets (
+    id TEXT PRIMARY KEY,
+    parent_id TEXT REFERENCES assets(id),
+    asset_type TEXT NOT NULL,
+    isa95_level INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    metadata TEXT DEFAULT '{}',
+    criticality TEXT DEFAULT 'medium',
+    status TEXT DEFAULT 'active',
+    config_hash TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_assets_parent ON assets(parent_id);
+
+CREATE TABLE IF NOT EXISTS alarms (
+    id TEXT PRIMARY KEY,
+    tag_id TEXT NOT NULL,
+    device_id TEXT NOT NULL,
+    severity TEXT NOT NULL,
+    category TEXT NOT NULL,
+    message TEXT NOT NULL,
+    trigger_value REAL,
+    threshold REAL,
+    state TEXT NOT NULL DEFAULT 'active',
+    created_at TEXT NOT NULL,
+    acknowledged_at TEXT,
+    cleared_at TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_alarms_state ON alarms(state);
+
+CREATE TABLE IF NOT EXISTS production_runs (
+    id TEXT PRIMARY KEY,
+    line_id TEXT NOT NULL,
+    product TEXT NOT NULL,
+    start_time TEXT NOT NULL,
+    end_time TEXT,
+    target_count INTEGER DEFAULT 0,
+    good_count INTEGER DEFAULT 0,
+    reject_count INTEGER DEFAULT 0,
+    planned_downtime_s REAL DEFAULT 0,
+    unplanned_downtime_s REAL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS downtime_events (
+    id TEXT PRIMARY KEY,
+    equipment_id TEXT NOT NULL,
+    start_time TEXT NOT NULL,
+    end_time TEXT,
+    category TEXT NOT NULL,
+    subcategory TEXT DEFAULT '',
+    reason TEXT DEFAULT '',
+    shift_id TEXT
+);
+
+CREATE TABLE IF NOT EXISTS shifts (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    start_time TEXT NOT NULL,
+    end_time TEXT NOT NULL
+);
+"""
+
+
+class AssetDB:
+    """SQLite-backed asset registry."""
+
+    def __init__(self, db_path: str | Path = "data/assets.db") -> None:
+        self.db_path = Path(db_path)
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._conn: sqlite3.Connection | None = None
+
+    def connect(self) -> None:
+        self._conn = sqlite3.connect(str(self.db_path))
+        self._conn.row_factory = sqlite3.Row
+        self._conn.execute("PRAGMA journal_mode=WAL")
+        self._conn.execute("PRAGMA foreign_keys=ON")
+        self._conn.executescript(_SCHEMA)
+        self._conn.commit()
+
+    def close(self) -> None:
+        if self._conn:
+            self._conn.close()
+            self._conn = None
+
+    @property
+    def conn(self) -> sqlite3.Connection:
+        if not self._conn:
+            self.connect()
+        assert self._conn is not None
+        return self._conn
+
+    def create_asset(self, asset: Asset) -> None:
+        self.conn.execute(
+            "INSERT OR REPLACE INTO assets "
+            "(id, parent_id, asset_type, isa95_level, name, "
+            "metadata, criticality, status, config_hash) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                asset.id,
+                asset.parent_id,
+                asset.asset_type.value,
+                asset.isa95_level,
+                asset.name,
+                json.dumps(asset.metadata),
+                asset.criticality.value,
+                asset.status.value,
+                asset.config_hash,
+            ),
+        )
+        self.conn.commit()
+
+    def get_asset(self, asset_id: str) -> Asset | None:
+        row = self.conn.execute(
+            "SELECT * FROM assets WHERE id = ?", (asset_id,)
+        ).fetchone()
+        return self._row_to_asset(row) if row else None
+
+    def get_children(self, parent_id: str) -> list[Asset]:
+        rows = self.conn.execute(
+            "SELECT * FROM assets WHERE parent_id = ?", (parent_id,)
+        ).fetchall()
+        return [self._row_to_asset(r) for r in rows]
+
+    def get_path(self, asset_id: str) -> list[Asset]:
+        """Return path from root to asset using recursive CTE."""
+        rows = self.conn.execute(
+            """
+            WITH RECURSIVE ancestors(id, parent_id, asset_type,
+                isa95_level, name, metadata, criticality,
+                status, config_hash, depth) AS (
+                SELECT *, 0 FROM assets WHERE id = ?
+                UNION ALL
+                SELECT a.*, ancestors.depth + 1
+                FROM assets a
+                JOIN ancestors ON a.id = ancestors.parent_id
+            )
+            SELECT id, parent_id, asset_type, isa95_level, name,
+                   metadata, criticality, status, config_hash
+            FROM ancestors ORDER BY depth DESC
+            """,
+            (asset_id,),
+        ).fetchall()
+        return [self._row_to_asset(r) for r in rows]
+
+    def list_all(self) -> list[Asset]:
+        rows = self.conn.execute("SELECT * FROM assets").fetchall()
+        return [self._row_to_asset(r) for r in rows]
+
+    def delete_asset(self, asset_id: str) -> None:
+        self.conn.execute("DELETE FROM assets WHERE id = ?", (asset_id,))
+        self.conn.commit()
+
+    @staticmethod
+    def _row_to_asset(row: Any) -> Asset:
+        return Asset(
+            id=row["id"],
+            parent_id=row["parent_id"],
+            asset_type=row["asset_type"],
+            name=row["name"],
+            metadata=json.loads(row["metadata"]),
+            criticality=row["criticality"],
+            status=row["status"],
+            config_hash=row["config_hash"],
+        )

@@ -13,6 +13,12 @@
         "8092"
       ],
       "port": 8092
+    },
+    {
+      "name": "runpilot-live",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": ["-c", "sleep 3600"],
+      "port": 8080
     }
   ]
 }

@@ -1,0 +1,89 @@
+version: "3.8"
+
+networks:
+  plc-net:
+    driver: bridge
+    internal: true  # no internet — OT isolation
+  internal:
+    driver: bridge
+    internal: true
+  frontend:
+    driver: bridge
+  cloud:
+    driver: bridge
+
+services:
+  nats:
+    image: nats:2-alpine
+    command: ["--jetstream", "--store_dir", "/data"]
+    volumes:
+      - nats-data:/data
+    networks:
+      - internal
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+          cpus: "0.5"
+
+  runpilot:
+    build: .
+    command: ["runpilot", "start", "--config", "/app/config/runpilot.yaml"]
+    volumes:
+      - ./config:/app/config:ro
+      - runpilot-data:/app/data
+      - ./knowledge:/app/knowledge:ro
+    networks:
+      - plc-net
+      - internal
+    depends_on:
+      - nats
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 1536M
+          cpus: "2.0"
+
+  web:
+    build: .
+    command: ["uvicorn", "runpilot.api:app", "--host", "0.0.0.0", "--port", "8080"]
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./config:/app/config:ro
+      - runpilot-data:/app/data:ro
+    networks:
+      - internal
+      - frontend
+    depends_on:
+      - runpilot
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+          cpus: "0.5"
+
+  sync-agent:
+    build: .
+    command: ["python", "-m", "runpilot.sync.daemon"]
+    volumes:
+      - ./config:/app/config:ro
+      - runpilot-data:/app/data
+    networks:
+      - internal
+      - cloud
+    depends_on:
+      - runpilot
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 128M
+          cpus: "0.25"
+
+volumes:
+  nats-data:
+  runpilot-data:

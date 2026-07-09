@@ -16,6 +16,7 @@ from runpilot.api.routes import (
     alarms,
     assets,
     auth,
+    code,
     dashboards,
     devices,
     kpi,
@@ -66,6 +67,8 @@ def create_app(
     app.state.driver_manager = driver_manager
     app.state.runner = runner
     app.state.recorder = recorder
+    from runpilot.workflow.notebook import NotebookSessions
+    app.state.nb_sessions = NotebookSessions()
     app.state.uns = uns
     app.state.kpi = kpi_service
 
@@ -132,6 +135,7 @@ def create_app(
     app.include_router(dashboards.router)
     app.include_router(kpi.router)
     app.include_router(production.router)
+    app.include_router(code.router)
     app.include_router(ai.router)
 
     @app.get("/health")

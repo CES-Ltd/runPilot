@@ -490,3 +490,68 @@ table.tags input { width: 100%; font-size: 11px; padding: 3px 5px; }
   letter-spacing: 0.04em; white-space: nowrap; }
 .md hr { border: none; border-top: 1px solid var(--line); margin: 12px 0; }
 .md.report { font-size: 14px; }
+
+/* ── Code field (sidebar summary) ── */
+.code-field { display: flex; flex-direction: column; gap: 8px; }
+.code-summary { border: 1px solid var(--line); border-radius: 6px;
+  padding: 8px 10px; background: var(--bg); display: flex; flex-direction: column; gap: 4px; }
+.code-preview { font-family: var(--mono); font-size: 11px; color: var(--green);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* ── Code Studio (Colab-style notebook, industrial) ── */
+.studio-backdrop { position: fixed; inset: 0; background: rgba(0,0,0,0.72);
+  z-index: 60; display: grid; place-items: center; }
+.studio { width: 96vw; height: 94vh; background: var(--bg); border: 1px solid var(--line-bright);
+  border-radius: 10px; display: flex; flex-direction: column; overflow: hidden;
+  box-shadow: 0 20px 60px rgba(0,0,0,0.6); }
+.studio-head { display: flex; align-items: center; gap: 10px; padding: 10px 16px;
+  border-bottom: 1px solid var(--line); background: var(--bg-raised); }
+.studio-head .brand { font-size: 15px; }
+.studio-name { flex: 0 1 260px; font-size: 13px; }
+.studio-body { flex: 1; display: flex; min-height: 0; }
+.studio-repo { width: 250px; border-right: 1px solid var(--line); padding: 12px;
+  overflow-y: auto; display: flex; flex-direction: column; gap: 6px; background: var(--bg-raised); }
+.repo-item { display: flex; align-items: center; justify-content: space-between;
+  gap: 6px; border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px;
+  cursor: pointer; }
+.repo-item:hover { border-color: var(--line-bright); }
+.repo-item.active { border-color: var(--amber); background: rgba(255,176,0,0.06); }
+.repo-item b { font-size: 13px; }
+.studio-notebook { flex: 1; overflow-y: auto; padding: 18px 22px; display: flex;
+  flex-direction: column; gap: 14px; }
+.nb-hint { padding-bottom: 4px; }
+.nb-hint code { color: var(--green); font-family: var(--mono); }
+
+.nb-cell { display: flex; gap: 10px; border: 1px solid var(--line);
+  border-radius: 8px; overflow: hidden; background: var(--bg-panel); }
+.nb-cell.running { border-color: var(--amber-dim); }
+.nb-gutter { display: flex; flex-direction: column; align-items: center; gap: 6px;
+  padding: 10px 6px; background: var(--bg-raised); border-right: 1px solid var(--line); }
+.nb-run { font-size: 13px; padding: 6px 9px; color: var(--amber);
+  border: 1px solid var(--amber-dim); border-radius: 6px; }
+.nb-run:hover { background: rgba(255,176,0,0.12); }
+.nb-idx { font-family: var(--mono); font-size: 9px; color: var(--text-dim); }
+.nb-body { flex: 1; min-width: 0; padding: 4px; }
+.nb-body .cm-editor { background: transparent; font-size: 13px; border-radius: 6px; }
+.nb-body .cm-editor.cm-focused { outline: none; }
+.nb-body .cm-gutters { background: transparent; border: none; }
+.nb-cell-tools { display: flex; gap: 4px; padding: 4px 2px; justify-content: flex-end; }
+.nb-cell-tools button { font-size: 11px; padding: 3px 7px; }
+.nb-ai { display: flex; gap: 6px; padding: 4px 2px 8px; }
+.nb-ai input { flex: 1; }
+.nb-add { align-self: flex-start; }
+
+.nb-output { margin: 4px 2px 2px; display: flex; flex-direction: column; gap: 6px; }
+.nb-output pre { font-family: var(--mono); font-size: 12px; white-space: pre-wrap;
+  word-break: break-word; padding: 8px 10px; border-radius: 6px; margin: 0; }
+.nb-stdout { background: var(--bg); border: 1px solid var(--line); color: var(--text); }
+.nb-error { background: rgba(255,93,69,0.08); border: 1px solid #7c2c20; color: var(--red); }
+.nb-json, .nb-textout { background: var(--bg); border: 1px solid var(--line); color: var(--blue); }
+.nb-scalar { font-family: var(--mono); font-size: 15px; color: var(--green);
+  padding: 6px 10px; border-left: 3px solid var(--amber-dim); }
+.nb-table-wrap { overflow-x: auto; border: 1px solid var(--line-bright); border-radius: 6px; }
+.nb-table { border-collapse: collapse; font-size: 12px; width: 100%; }
+.nb-table th, .nb-table td { border: 1px solid var(--line); padding: 5px 10px;
+  text-align: left; white-space: nowrap; }
+.nb-table th { background: rgba(255,176,0,0.08); color: var(--amber);
+  font-family: var(--mono); font-size: 10px; text-transform: uppercase; letter-spacing: 0.04em; }

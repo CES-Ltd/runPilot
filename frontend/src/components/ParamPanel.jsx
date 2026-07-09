@@ -1,72 +1,59 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { api } from '../api';
 
-function CodeField({ spec, value, onChange, nodeType }) {
-  const [instruction, setInstruction] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  const v = value ?? spec.default ?? '';
+// Code lives in the Code Studio, not the sidebar. Here: a summary, a button
+// to open the studio, and a dropdown to load a saved repository module.
+function CodeField({ params, onParams, onOpenStudio, readOnly }) {
+  const [modules, setModules] = useState([]);
+  useEffect(() => {
+    api('/api/code').then((r) => setModules(r.modules)).catch(() => {});
+  }, []);
+  const code = params.code || '';
+  const firstLine = (code.split('\n').find((l) => l.trim()) || '').trim();
+  const lines = code.split('\n').filter((l) => l.trim()).length;
 
-  const writeWithAI = async () => {
-    if (!instruction.trim() || busy) return;
-    setBusy(true);
-    setError('');
+  const loadModule = async (id) => {
+    if (!id || readOnly) return;
     try {
-      const resp = await api('/api/ai/generate-code', {
-        method: 'POST',
-        body: {
-          node_type: nodeType,
-          instruction,
-          current_code: v || undefined,
-        },
-      });
-      onChange(resp.code);
-      setInstruction('');
-    } catch (e) {
-      setError(e.message || 'generation failed');
-    } finally {
-      setBusy(false);
-    }
+      const m = await api(`/api/code/${id}`);
+      onParams({ ...params, code: m.code, module: m.name });
+    } catch { /* ignore */ }
   };
 
   return (
     <div className="code-field">
-      <textarea
-        rows={10}
-        className="code-editor"
-        spellCheck={false}
-        placeholder={spec.description || ''}
-        value={v}
-        onChange={(e) => onChange(e.target.value)}
-      />
-      <div className="ai-code-row">
-        <input
-          placeholder="describe what the code should do…"
-          value={instruction}
-          onChange={(e) => setInstruction(e.target.value)}
-          onKeyDown={(e) => e.key === 'Enter' && writeWithAI()}
-        />
-        <button className="ghost" onClick={writeWithAI} disabled={busy}>
-          {busy ? '…' : '✨ Write with AI'}
-        </button>
+      <div className="code-summary">
+        <span className="micro">
+          {params.module ? `▤ ${params.module}`
+            : `custom code · ${lines} line${lines === 1 ? '' : 's'}`}
+        </span>
+        <code className="code-preview">{firstLine || '(empty)'}</code>
       </div>
-      {error && <div className="error micro">{error}</div>}
+      <button className="primary" onClick={onOpenStudio}>
+        ⧉ Open Code Studio
+      </button>
+      <div className="field" style={{ marginTop: 8 }}>
+        <span className="micro">load from repository</span>
+        <select value="" disabled={readOnly}
+          onChange={(e) => loadModule(e.target.value)}>
+          <option value="">— saved modules —</option>
+          {modules.map((m) => (
+            <option key={m.id} value={m.id}>{m.name}</option>
+          ))}
+        </select>
+      </div>
+      {params.module && !readOnly && (
+        <button className="ghost"
+          onClick={() => onParams({ ...params, module: undefined })}>
+          detach from module
+        </button>
+      )}
     </div>
   );
 }
 
 function Field({ spec, value, onChange, nodeType }) {
   const v = value ?? spec.default ?? '';
-  if (spec.type === 'code') {
-    return (
-      <CodeField
-        spec={spec}
-        value={value}
-        onChange={onChange}
-        nodeType={nodeType}
-      />
-    );
-  }
   if (spec.type === 'select') {
     return (
       <select value={v} onChange={(e) => onChange(e.target.value)}>
@@ -126,6 +113,7 @@ export default function ParamPanel({
   onMetaChange,
   onParamsChange,
   onIdChange,
+  onOpenStudio,
   readOnly,
 }) {
   if (!node || node.type !== 'transform') {
@@ -185,21 +173,32 @@ export default function ParamPanel({
         />
       </div>
       {(schema?.params || []).map((p) => (
-        <div className="field" key={p.name}>
-          <span className="micro">
-            {p.name}
-            {p.required ? ' *' : ''}
-          </span>
-          <Field
-            spec={p}
-            value={node.data.params?.[p.name]}
-            nodeType={node.data.ttype}
-            onChange={(v) =>
-              !readOnly &&
-              onParamsChange(node.id, { ...node.data.params, [p.name]: v })
-            }
-          />
-        </div>
+        p.type === 'code' ? (
+          <div className="field" key={p.name}>
+            <CodeField
+              params={node.data.params || {}}
+              onParams={(next) => !readOnly && onParamsChange(node.id, next)}
+              onOpenStudio={() => onOpenStudio?.(node)}
+              readOnly={readOnly}
+            />
+          </div>
+        ) : (
+          <div className="field" key={p.name}>
+            <span className="micro">
+              {p.name}
+              {p.required ? ' *' : ''}
+            </span>
+            <Field
+              spec={p}
+              value={node.data.params?.[p.name]}
+              nodeType={node.data.ttype}
+              onChange={(v) =>
+                !readOnly &&
+                onParamsChange(node.id, { ...node.data.params, [p.name]: v })
+              }
+            />
+          </div>
+        )
       ))}
     </>
   );

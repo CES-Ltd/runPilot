@@ -15,6 +15,26 @@ function Frame({ kind, title, sub, selected, inPort, outPort }) {
   );
 }
 
+// Keep the canvas readable: never dump code into the node. Code nodes show a
+// terse summary; other nodes show their params, truncated.
+function transformSub(data) {
+  const p = data.params || {};
+  if (data.ttype === 'python_code') {
+    if (p.module) return `▤ ${p.module}`;
+    const lines = String(p.code || '').split('\n').filter((l) => l.trim()).length;
+    return `▤ custom code · ${lines} line${lines === 1 ? '' : 's'}`;
+  }
+  let sub = Object.entries(p)
+    .filter(([k]) => k !== 'code')
+    .map(([k, v]) => {
+      const s = typeof v === 'string' ? v : JSON.stringify(v);
+      return `${k}=${s.length > 24 ? `${s.slice(0, 21)}…` : s}`;
+    })
+    .join(' ');
+  if (sub.length > 64) sub = `${sub.slice(0, 61)}…`;
+  return sub;
+}
+
 export const nodeTypes = {
   source: ({ data, selected }) => (
     <Frame
@@ -28,9 +48,7 @@ export const nodeTypes = {
     <Frame
       kind="transform"
       title={data.ttype}
-      sub={Object.entries(data.params || {})
-        .map(([k, v]) => `${k}=${JSON.stringify(v)}`)
-        .join(' ')}
+      sub={transformSub(data)}
       selected={selected}
       inPort
       outPort

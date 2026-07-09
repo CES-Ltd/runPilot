@@ -62,6 +62,54 @@ async def _connect_bus(config: RunPilotConfig) -> NATSBus:
     raise RuntimeError(f"Cannot reach NATS at {config.pipeline.nats_url}")
 
 
+def _seed_code_modules(asset_db: AssetDB) -> None:
+    """Two starter modules so the code repository is not empty on a fresh
+    demo — a scaling transform and an outlier clamp."""
+    from runpilot.config.schema import CodeCell, CodeModule
+
+    asset_db.save_code_module(CodeModule(
+        id="celsius-to-fahrenheit",
+        name="Celsius → Fahrenheit",
+        description="Convert temperature readings to °F.",
+        code=(
+            'def transform(readings, state):\n'
+            '    for r in readings:\n'
+            '        if r.get("unit") == "celsius":\n'
+            '            r["value"] = round(r["value"] * 9 / 5 + 32, 2)\n'
+            '            r["unit"] = "fahrenheit"\n'
+            '    return readings\n'
+        ),
+        cells=[CodeCell(
+            id="c1",
+            source=(
+                'def transform(readings, state):\n'
+                '    for r in readings:\n'
+                '        if r.get("unit") == "celsius":\n'
+                '            r["value"] = round(r["value"] * 9 / 5 + 32, 2)\n'
+                '            r["unit"] = "fahrenheit"\n'
+                '    return readings\n'
+            ),
+        ), CodeCell(id="c2", source="transform([dict(r) for r in sample], {})")],
+    ))
+    asev = (
+        'def transform(readings, state):\n'
+        '    hi = state.setdefault("hi", 150.0)\n'
+        '    out = []\n'
+        '    for r in readings:\n'
+        '        if isinstance(r.get("value"), (int, float)) and r["value"] <= hi:\n'
+        '            out.append(r)\n'
+        '    return out\n'
+    )
+    asset_db.save_code_module(CodeModule(
+        id="drop-outliers",
+        name="Drop outliers",
+        description="Filter out readings above a threshold (state-configurable).",
+        code=asev,
+        cells=[CodeCell(id="c1", source=asev),
+               CodeCell(id="c2", source="transform(sample, {'hi': 80})")],
+    ))
+
+
 def load_managed_config(config: RunPilotConfig, asset_db: AssetDB) -> None:
     """Devices/connectors/dashboards are browser-managed: seed the store
     from YAML once, then the store is the source of truth (same rule as
@@ -75,6 +123,8 @@ def load_managed_config(config: RunPilotConfig, asset_db: AssetDB) -> None:
     if not asset_db.list_dashboards() and config.dashboards:
         for d in config.dashboards:
             asset_db.save_dashboard(d)
+    if not asset_db.list_code_modules():
+        _seed_code_modules(asset_db)
     config.devices = asset_db.list_devices()
     config.connectors = asset_db.list_connectors()
 

@@ -1,4 +1,11 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, {
+  Suspense,
+  lazy,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from 'react';
 import {
   ReactFlow,
   ReactFlowProvider,
@@ -22,6 +29,9 @@ import Palette from './Palette.jsx';
 import ParamPanel from './ParamPanel.jsx';
 import StatusBar from './StatusBar.jsx';
 
+// heavy (CodeMirror) — only load when the studio opens
+const CodeStudio = lazy(() => import('./CodeStudio.jsx'));
+
 let counter = 0;
 const fresh = (prefix) => `${prefix}_${++counter}`;
 
@@ -38,6 +48,7 @@ function EditorInner({ workflowId, draft, readOnly, onBack }) {
   const [palette, setPalette] = useState(null);
   const [schemas, setSchemas] = useState([]);
   const [selected, setSelected] = useState(null);
+  const [studioNode, setStudioNode] = useState(null);
   const [toast, setToast] = useState(null);
   const { screenToFlowPosition } = useReactFlow();
   const wrapper = useRef(null);
@@ -126,17 +137,24 @@ function EditorInner({ workflowId, draft, readOnly, onBack }) {
         }
         if (payload.kind === 'transform') {
           const tid = fresh(payload.ttype);
+          // seed params from the transform's schema defaults (e.g. the
+          // python_code stub) so the node starts from a usable template
+          const schema = schemas.find((s) => s.type === payload.ttype);
+          const params = {};
+          for (const p of schema?.params || []) {
+            if (p.default !== undefined) params[p.name] = p.default;
+          }
           return [...ns, {
             id: nodeId('transform', tid),
             type: 'transform',
             position,
-            data: { tid, ttype: payload.ttype, params: {} },
+            data: { tid, ttype: payload.ttype, params },
           }];
         }
         return ns;
       });
     },
-    [readOnly, screenToFlowPosition],
+    [readOnly, screenToFlowPosition, schemas],
   );
 
   function updateParams(id, params) {
@@ -150,6 +168,17 @@ function EditorInner({ workflowId, draft, readOnly, onBack }) {
     setNodes((ns) =>
       ns.map((n) => (n.id === id ? { ...n, data: { ...n.data, tid } } : n)),
     );
+  }
+
+  function useStudioCode(code, moduleName) {
+    setNodes((ns) =>
+      ns.map((n) => (n.id === studioNode.id
+        ? { ...n, data: { ...n.data,
+            params: { ...n.data.params, code, module: moduleName || undefined } } }
+        : n)),
+    );
+    setStudioNode(null);
+    showToast('Code updated on the node.', true);
   }
 
   async function deploy() {
@@ -230,9 +259,21 @@ function EditorInner({ workflowId, draft, readOnly, onBack }) {
           onMetaChange={setMeta}
           onParamsChange={updateParams}
           onIdChange={updateTransformId}
+          onOpenStudio={setStudioNode}
           readOnly={readOnly}
         />
       </div>
+      {studioNode && (
+        <Suspense fallback={<div className="studio-backdrop">
+          <div className="micro" style={{ margin: 'auto' }}>loading editor…</div>
+        </div>}>
+          <CodeStudio
+            node={studioNode}
+            onUseInWorkflow={useStudioCode}
+            onClose={() => setStudioNode(null)}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

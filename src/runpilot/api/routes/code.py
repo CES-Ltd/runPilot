@@ -1,0 +1,145 @@
+"""Code repository + notebook runner.
+
+The repository stores reusable custom-code modules (a transform body plus a
+notebook scratchpad). The runner is a sandboxed Jupyter-style REPL used to
+develop and test that code against real platform data before it is deployed
+to a python_code workflow node — same RestrictedPython rules as deployment.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+
+import structlog
+from fastapi import APIRouter, Depends, Request
+from fastapi.responses import JSONResponse
+
+from runpilot.config.schema import CodeModule
+from runpilot.security.rbac import Permission, require_permission
+from runpilot.workflow.notebook import TRANSFORM_STUB, run_cell
+
+log = structlog.get_logger()
+
+router = APIRouter(prefix="/api/code", tags=["code"])
+
+_SAMPLE = [
+    {"tag_id": "motor_temp", "device_id": "line-1", "value": 72.4,
+     "timestamp": 0.0, "quality": "good", "unit": "celsius"},
+    {"tag_id": "motor_temp", "device_id": "line-1", "value": 86.1,
+     "timestamp": 1.0, "quality": "good", "unit": "celsius"},
+    {"tag_id": "vibration", "device_id": "line-1", "value": 3.2,
+     "timestamp": 1.0, "quality": "good", "unit": "mm/s"},
+]
+
+
+@router.get(
+    "/stub",
+    dependencies=[Depends(require_permission(Permission.view_data))],
+)
+async def stub() -> JSONResponse:
+    return JSONResponse({"stub": TRANSFORM_STUB, "sample": _SAMPLE})
+
+
+@router.get(
+    "",
+    dependencies=[Depends(require_permission(Permission.view_data))],
+)
+async def list_modules(request: Request) -> JSONResponse:
+    mods = request.app.state.asset_db.list_code_modules()
+    return JSONResponse({"modules": [
+        {"id": m.id, "name": m.name, "description": m.description,
+         "updated_at": m.updated_at, "lines": m.code.count("\n") + 1}
+        for m in mods
+    ]})
+
+
+@router.get(
+    "/{module_id}",
+    dependencies=[Depends(require_permission(Permission.view_data))],
+)
+async def get_module(request: Request, module_id: str) -> JSONResponse:
+    m = request.app.state.asset_db.get_code_module(module_id)
+    if m is None:
+        return JSONResponse({"detail": "not found"}, status_code=404)
+    return JSONResponse(m.model_dump(mode="json"))
+
+
+@router.put(
+    "/{module_id}",
+    dependencies=[Depends(require_permission(Permission.manage_workflows))],
+)
+async def save_module(request: Request, module_id: str) -> JSONResponse:
+    import re
+
+    body = await request.json()
+    if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,47}", module_id):
+        return JSONResponse(
+            {"detail": "id must be a short lowercase slug"}, status_code=400
+        )
+    try:
+        cfg = CodeModule.model_validate({**body.get("config", body), "id": module_id})
+    except Exception as e:
+        return JSONResponse({"detail": str(e)}, status_code=422)
+    cfg.updated_at = datetime.now(timezone.utc).isoformat()
+    store = request.app.state.asset_db
+    before = store.get_code_module(module_id)
+    store.save_code_module(cfg)
+    request.app.state.audit.log_event(
+        user_id=request.state.user.id, action="code_module_save",
+        target=module_id,
+        before={"name": before.name} if before else None,
+        after={"name": cfg.name, "lines": cfg.code.count(chr(10)) + 1},
+    )
+    return JSONResponse(cfg.model_dump(mode="json"))
+
+
+@router.delete(
+    "/{module_id}",
+    dependencies=[Depends(require_permission(Permission.manage_workflows))],
+)
+async def delete_module(request: Request, module_id: str) -> JSONResponse:
+    store = request.app.state.asset_db
+    if not store.delete_code_module(module_id):
+        return JSONResponse({"detail": "not found"}, status_code=404)
+    request.app.state.audit.log_event(
+        user_id=request.state.user.id, action="code_module_delete",
+        target=module_id,
+    )
+    return JSONResponse({"detail": "deleted"})
+
+
+@router.post(
+    "/run",
+    dependencies=[Depends(require_permission(Permission.manage_workflows))],
+)
+async def run(request: Request) -> JSONResponse:
+    """Execute one notebook cell in a persistent per-session sandbox.
+    Body: {session_id, source, reset?}."""
+    sessions = getattr(request.app.state, "nb_sessions", None)
+    if sessions is None:
+        return JSONResponse({"detail": "notebook runner unavailable"},
+                            status_code=503)
+    body = await request.json()
+    session_id = str(body.get("session_id", "")).strip()
+    if not session_id:
+        return JSONResponse({"detail": "session_id required"}, status_code=400)
+    source = str(body.get("source", ""))
+
+    ts_db = request.app.state.ts_db
+
+    def _history(tag_id: str, hours: float = 1.0) -> list[dict]:
+        end = datetime.now(timezone.utc)
+        rows = ts_db.query_range(tag_id, end - timedelta(hours=hours), end)
+        for r in rows:
+            for k, v in list(r.items()):
+                if hasattr(v, "isoformat"):
+                    r[k] = v.isoformat()
+        return rows
+
+    def seed() -> dict:
+        return {"sample": [dict(r) for r in _SAMPLE], "history": _history}
+
+    sess = sessions.get(session_id, seed, reset=bool(body.get("reset")))
+    async with sess["lock"]:
+        result = await run_cell(source, sess["ns"])
+    return JSONResponse(result)

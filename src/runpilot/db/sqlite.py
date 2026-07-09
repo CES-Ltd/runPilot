@@ -103,6 +103,12 @@ CREATE TABLE IF NOT EXISTS settings (
     value TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS code_modules (
+    id TEXT PRIMARY KEY,
+    config TEXT NOT NULL,      -- CodeModule JSON (code + notebook cells)
+    updated_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS dashboards (
     id TEXT PRIMARY KEY,
     config TEXT NOT NULL,      -- DashboardConfig JSON (source of truth)
@@ -380,6 +386,25 @@ class AssetDB:
             (key, value),
         )
         self.conn.commit()
+
+    def list_code_modules(self) -> list[Any]:
+        from runpilot.config.schema import CodeModule
+
+        return self._list_configs("code_modules", CodeModule)
+
+    def get_code_module(self, module_id: str) -> Any | None:
+        from runpilot.config.schema import CodeModule
+
+        row = self.conn.execute(
+            "SELECT config FROM code_modules WHERE id = ?", (module_id,)
+        ).fetchone()
+        return CodeModule.model_validate_json(row["config"]) if row else None
+
+    def save_code_module(self, cfg: Any) -> None:
+        self._save_config("code_modules", cfg)
+
+    def delete_code_module(self, module_id: str) -> bool:
+        return self._delete_config("code_modules", module_id)
 
     def list_dashboards(self) -> list[Any]:
         from runpilot.config.schema import DashboardConfig

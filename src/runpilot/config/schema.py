@@ -289,6 +289,27 @@ class WorkflowConfig(BaseModel):
     error_policy: str = "skip_and_log"
 
 
+# ── Code repository (reusable custom-code modules + notebooks) ─────
+
+
+class CodeCell(BaseModel):
+    id: str
+    source: str = ""
+
+
+class CodeModule(BaseModel):
+    """A reusable custom-code module. `code` is the deployable transform
+    body (used by python_code nodes via the module dropdown); `cells` is
+    the notebook scratchpad for developing and testing it."""
+
+    id: str
+    name: str
+    description: str = ""
+    code: str = ""
+    cells: list[CodeCell] = Field(default_factory=list)
+    updated_at: str | None = None
+
+
 # ── Dashboard config ──────────────────────────────────────────────
 
 

@@ -11,6 +11,26 @@ import structlog
 
 log = structlog.get_logger()
 
+# Starter template for python_code nodes — shown so users know the minimum to
+# write. Plain item assignment: RestrictedPython blocks augmented subscript
+# assignment (r["x"] *= 2). Imported by notebook.py + used as the schema default.
+TRANSFORM_STUB = '''\
+def transform(readings, state):
+    """Custom workflow node.
+
+    readings : list of dicts, each {tag_id, device_id, value, timestamp,
+               quality, unit} for one batch.
+    state    : dict that persists across batches (counters, buffers, ...).
+
+    Return a list of dicts (usually the readings, transformed). Attach an
+    alarm by setting r["alarm"] = {"severity": "high", "message": "..."}.
+    """
+    for r in readings:
+        # r["value"] = r["value"] * 2
+        pass
+    return readings
+'''
+
 
 async def unit_convert(
     readings: list[dict[str, Any]], params: dict[str, Any]
@@ -739,7 +759,7 @@ TRANSFORM_SCHEMAS: dict[str, dict[str, Any]] = {
                        "statistics, json, datetime, time, re, collections, "
                        "itertools, functools. state persists across batches.",
         "params": [
-            {"name": "code", "type": "code",
+            {"name": "code", "type": "code", "default": TRANSFORM_STUB,
              "description": "def transform(readings, state): ..."},
             {"name": "timeout_s", "type": "number", "default": 5},
         ],

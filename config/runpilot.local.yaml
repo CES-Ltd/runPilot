@@ -3,8 +3,8 @@
 #   docker run -d --name runpilot-nats -p 4222:4222 nats:2-alpine
 #   RUNPILOT_ADMIN_PASSWORD=runpilot-local-admin \
 #     uv run runpilot start -c config/runpilot.local.yaml &
-#   uv run python scripts/sim_feed.py &
-#
+#   uv run python scripts/sim_feed.py demo &      # or: overheating | bearing-wear
+#                                                 #     | downtime | quality-drift
 # then open http://localhost:8080 (admin / runpilot-local-admin)
 
 logging:
@@ -23,22 +23,24 @@ devices:
     poll_groups:
       - name: fast
         interval_ms: 1000
+        # these mirror the tags scripts/sim_feed.py publishes, so they show
+        # up in the workflow builder palette and the Devices UI
         tags:
-          - name: motor_temp
-            address: "40001"
-            data_type: uint16
-            scale_factor: 0.1
-            unit: celsius
-          - name: conveyor_speed
-            address: "40003"
-            data_type: uint16
-            scale_factor: 0.1
-            unit: mm/s
+          - {name: motor_temp,      address: "40001", unit: celsius}
+          - {name: conveyor_speed,  address: "40003", unit: mm/s}
+          - {name: motor_vibration, address: "40005", unit: mm/s}
+          - {name: motor_power,     address: "40007", unit: kW}
+          - {name: air_pressure,    address: "40009", unit: bar}
+          - {name: fill_volume,     address: "40011", unit: ml}
+          - {name: run_state,       address: "10001", data_type: bool}
+          - {name: good_count,      address: "40013", data_type: uint32, unit: units}
+          - {name: reject_count,    address: "40015", data_type: uint32, unit: units}
 
 connectors: []
 
-# seeds the workflow store on first boot; the sim oscillates past 85 C so
-# this raises a real alarm within a couple of minutes
+# seeds the workflow store on first boot (store wins after). The `demo`
+# scenario drives motor_temp past 85 C and ramps vibration, so both of
+# these raise real alarms during a walkthrough.
 workflows:
   - id: temp-monitor
     name: "Temperature Monitoring"
@@ -51,6 +53,15 @@ workflows:
         type: threshold_check
         inputs: [avg]
         params: {hi: 85.0, lo: 15.0, severity: high}
+    destinations: []
+    error_policy: skip_and_log
+  - id: vibration-watch
+    name: "Vibration Anomaly Watch"
+    sources: ["sim-modbus.motor_vibration"]
+    transforms:
+      - id: detect
+        type: anomaly_detect
+        params: {zscore_threshold: 3.0, severity: medium}
     destinations: []
     error_policy: skip_and_log
 

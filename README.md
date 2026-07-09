@@ -22,6 +22,25 @@ auto-generated and logged on first boot if unset), and build workflows
 visually: drag device tags → transforms → connectors, deploy, watch live
 counters.
 
+### Demo without hardware
+
+`scripts/sim_feed.py` publishes a realistic factory line straight onto the
+bus (device `sim-modbus`), so the whole product runs with no PLC:
+
+```bash
+docker run -d --name nats -p 4222:4222 nats:2-alpine
+RUNPILOT_ADMIN_PASSWORD=runpilot-local-admin \
+  runpilot start -c config/runpilot.local.yaml &
+uv run python scripts/sim_feed.py demo        # or a specific scenario
+```
+
+Scenarios (`--list`): `normal`, `overheating` (crosses the 85 °C threshold →
+alarm), `bearing-wear` (rising vibration → anomaly), `downtime` (line stops →
+OEE hit), `energy-spike`, `quality-drift` (out of spec), and `demo` (a
+cycling tour of all of them). The local config declares every simulated tag
+and seeds a temperature-threshold + a vibration-anomaly workflow, so alarms
+fire within a couple of minutes.
+
 ## Tests
 
 ```bash

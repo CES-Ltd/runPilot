@@ -78,6 +78,27 @@ def load_managed_config(config: RunPilotConfig, asset_db: AssetDB) -> None:
     config.devices = asset_db.list_devices()
     config.connectors = asset_db.list_connectors()
 
+    # UI-added LLM providers overlay the YAML ones; persisted chain wins
+    import json as _json
+
+    stored = asset_db.list_llm_providers()
+    if stored:
+        by_id = {p.id: p for p in config.ai.llm.providers}
+        for ep in stored:
+            by_id[ep.id] = ep
+        config.ai.llm.providers = list(by_id.values())
+        for ep in stored:  # new providers join the fallback chain
+            if ep.id not in config.ai.llm.chain:
+                config.ai.llm.chain.append(ep.id)
+    saved_chain = asset_db.get_setting("llm_chain")
+    if saved_chain:
+        ids = {p.id for p in config.ai.llm.providers}
+        chain = [c for c in _json.loads(saved_chain) if c in ids]
+        if chain:
+            config.ai.llm.chain = chain + [
+                c for c in config.ai.llm.chain if c not in chain
+            ]
+
 
 async def run(
     config: RunPilotConfig,

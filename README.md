@@ -147,6 +147,21 @@ are always env-var *names*, never literals:
 The legacy single-provider fields still work (auto-synthesized). See the
 `llm.providers` / `llm.chain` example in [config/runpilot.yaml](config/runpilot.yaml).
 
+**Add providers from the UI**: System → "+ Add LLM provider" — base URL,
+type (anthropic/openai/azure/ollama), API key — then pick the default model
+from the vendor's own model list ("Models…" button). UI-added providers
+persist in the local store (0600 perms); keys are never echoed by any API
+and are masked in config exports. Ollama installs get a live model
+selector automatically.
+
+## Demo knowledge base
+
+[knowledge/plant/](knowledge/plant/) ships six manuals matching the
+simulated line (filler servo specs, capper torque/vibration zones,
+compressor envelope, electrical tariffs, OEE targets, alarm playbook) —
+RAG-ingested at boot so the AI assistant answers "what's the capper
+vibration limit?" from the plant's own documentation.
+
 ## Dashboards, digital twin & insight apps
 
 - **Dashboards** — built-in tile grid (live value, gauge, sparkline, alarm

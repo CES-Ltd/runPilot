@@ -350,3 +350,127 @@ def test_set_provider_model_and_primary(plat):
     hv = _auth(client, "view", "viewer1234567!")
     assert client.post(f"/api/ai/providers/{pid}/model",
                        json={"model": "x"}, headers=hv).status_code == 403
+
+
+# ── Online LLM providers (settings-added) ───────────────────────────
+
+class _CaptureClient(_FakeAsyncClient):
+    last = {}
+
+    async def get(self, url, headers=None):
+        _CaptureClient.last = {"url": url, "headers": headers or {}}
+        return await super().get(url)
+
+
+def test_add_online_provider_key_security(plat, monkeypatch):
+    import httpx
+
+    client, asset_db, *_ = plat
+    h = _auth(client)
+    resp = client.post("/api/ai/providers", json={
+        "id": "minimax", "api_style": "anthropic",
+        "base_url": "https://api.minimax.io/anthropic",
+        "api_key": "sk-secret-123", "model": "MiniMax-M2",
+    }, headers=h)
+    assert resp.status_code == 201
+    assert "sk-secret-123" not in resp.text  # never echoed
+    # stored with the real key, listed with only key_present
+    stored = asset_db.list_llm_providers()
+    assert stored[0].api_key.get_secret_value() == "sk-secret-123"
+    listed = client.get("/api/ai/providers", headers=h).json()
+    mmx = next(p for p in listed["providers"] if p["id"] == "minimax")
+    assert mmx["stored"] is True and mmx["key_present"] is True
+    assert "sk-secret-123" not in client.get(
+        "/api/ai/providers", headers=h
+    ).text
+    assert "minimax" in listed["chain"]
+    # config export must not leak the key (SecretStr masks)
+    exported = client.get("/api/system/config/export", headers=h).text
+    assert "sk-secret-123" not in exported
+    # re-save without key keeps the stored key
+    assert client.post("/api/ai/providers", json={
+        "id": "minimax", "api_style": "anthropic",
+        "base_url": "https://api.minimax.io/anthropic", "model": "MiniMax-M2",
+    }, headers=h).status_code == 201
+    assert asset_db.list_llm_providers()[0].api_key.get_secret_value() == \
+        "sk-secret-123"
+    # models listing uses the vendor API with the right auth header
+    monkeypatch.setattr(httpx, "AsyncClient", _CaptureClient)
+    _CaptureClient.fail = False
+    _CaptureClient.models = [{"name": "x"}]  # ignored for anthropic style
+
+    async def fake_get(self, url, headers=None):
+        import types
+        _CaptureClient.last = {"url": url, "headers": headers or {}}
+        return types.SimpleNamespace(
+            raise_for_status=lambda: None,
+            json=lambda: {"data": [{"id": "MiniMax-M2"}, {"id": "MiniMax-T1"}]},
+        )
+    monkeypatch.setattr(_CaptureClient, "get", fake_get)
+    models = client.get("/api/ai/providers/minimax/models", headers=h)
+    assert models.status_code == 200
+    assert models.json()["models"] == ["MiniMax-M2", "MiniMax-T1"]
+    assert _CaptureClient.last["headers"]["x-api-key"] == "sk-secret-123"
+    assert _CaptureClient.last["url"].startswith(
+        "https://api.minimax.io/anthropic"
+    )
+
+
+def test_provider_guards_and_delete(plat):
+    client, asset_db, *_ = plat
+    h = _auth(client)
+    # bad slug
+    assert client.post("/api/ai/providers", json={
+        "id": "Bad Id!", "api_style": "openai",
+    }, headers=h).status_code == 400
+    # cannot shadow a YAML-defined provider id
+    yaml_id = client.app.state.config.ai.llm.providers[0].id
+    assert client.post("/api/ai/providers", json={
+        "id": yaml_id, "api_style": "openai",
+    }, headers=h).status_code == 400
+    # cannot delete YAML-defined providers
+    assert client.delete(
+        f"/api/ai/providers/{yaml_id}", headers=h
+    ).status_code == 400
+    # add + set default model (persisted) + delete
+    client.post("/api/ai/providers", json={
+        "id": "groq", "api_style": "openai",
+        "base_url": "https://api.groq.com/openai/v1", "api_key": "gk",
+    }, headers=h)
+    r = client.post("/api/ai/providers/groq/model", json={
+        "model": "llama-3.3-70b", "make_primary": True,
+    }, headers=h)
+    assert r.json()["persisted"] is True
+    assert r.json()["chain"][0] == "groq"
+    assert asset_db.list_llm_providers()[0].model == "llama-3.3-70b"
+    assert client.delete("/api/ai/providers/groq", headers=h).status_code == 200
+    assert "groq" not in client.get(
+        "/api/ai/providers", headers=h).json()["chain"]
+    # viewer forbidden
+    hv = _auth(client, "view", "viewer1234567!")
+    assert client.post("/api/ai/providers", json={
+        "id": "x", "api_style": "openai",
+    }, headers=hv).status_code == 403
+
+
+def test_provider_persistence_across_boot(plat):
+    from runpilot.config.schema import RunPilotConfig
+    from runpilot.runtime import load_managed_config
+
+    client, asset_db, *_ = plat
+    h = _auth(client)
+    client.post("/api/ai/providers", json={
+        "id": "minimax", "api_style": "anthropic",
+        "base_url": "https://api.minimax.io/anthropic",
+        "api_key": "sk-p", "model": "MiniMax-M2",
+    }, headers=h)
+    client.post("/api/ai/providers/minimax/model", json={
+        "model": "MiniMax-T1", "make_primary": True,
+    }, headers=h)
+    # simulate a fresh boot with the same store
+    fresh = RunPilotConfig.model_validate(CONFIG)
+    load_managed_config(fresh, asset_db)
+    ep = next(p for p in fresh.ai.llm.providers if p.id == "minimax")
+    assert ep.model == "MiniMax-T1"
+    assert ep.api_key.get_secret_value() == "sk-p"
+    assert fresh.ai.llm.chain[0] == "minimax"

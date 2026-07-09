@@ -39,7 +39,9 @@ def endpoint_kwargs(ep: LLMProviderEndpoint) -> dict[str, Any]:
     }
     if ep.base_url:
         kwargs["api_base"] = ep.base_url
-    if ep.api_key_env:
+    if ep.api_key is not None:  # UI-added providers: stored key wins
+        kwargs["api_key"] = ep.api_key.get_secret_value()
+    elif ep.api_key_env:
         key = os.environ.get(ep.api_key_env)
         if not key:
             raise RuntimeError(

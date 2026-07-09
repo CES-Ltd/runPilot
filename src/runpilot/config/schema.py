@@ -330,6 +330,9 @@ class LLMProviderEndpoint(BaseModel):
     api_key_env: str | None = Field(
         default=None, description="Env var NAME holding the key — never the key"
     )
+    # UI-added providers store their key here (SecretStr: masked in every
+    # model_dump/export; the store layer serializes it explicitly)
+    api_key: SecretStr | None = None
     api_version: str | None = None  # azure deployments
     temperature: float | None = None
     max_tokens: int | None = None

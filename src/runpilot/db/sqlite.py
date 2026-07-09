@@ -92,6 +92,17 @@ CREATE TABLE IF NOT EXISTS connectors (
     updated_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS llm_providers (
+    id TEXT PRIMARY KEY,
+    config TEXT NOT NULL,      -- LLMProviderEndpoint JSON incl. api_key
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS dashboards (
     id TEXT PRIMARY KEY,
     config TEXT NOT NULL,      -- DashboardConfig JSON (source of truth)
@@ -127,6 +138,13 @@ class AssetDB:
         self._conn.executescript(_SCHEMA)
         self._migrate()
         self._conn.commit()
+        # llm_providers may hold API keys — same posture as auth.db
+        import os
+
+        try:
+            os.chmod(self.db_path, 0o600)
+        except OSError:  # e.g. exotic filesystems; not fatal
+            pass
 
     def _migrate(self) -> None:
         """Column-level twin of CREATE TABLE IF NOT EXISTS: idempotent
@@ -314,6 +332,54 @@ class AssetDB:
 
     def delete_connector(self, connector_id: str) -> bool:
         return self._delete_config("connectors", connector_id)
+
+    def list_llm_providers(self) -> list[Any]:
+        """UI-added LLM endpoints. Explicit (de)serialization: SecretStr
+        masks in model_dump_json, so the key is written verbatim here and
+        reconstructed on load — never reuse _save_config for these rows."""
+        from runpilot.config.schema import LLMProviderEndpoint
+
+        rows = self.conn.execute(
+            "SELECT config FROM llm_providers ORDER BY id"
+        ).fetchall()
+        return [
+            LLMProviderEndpoint.model_validate(json.loads(r["config"]))
+            for r in rows
+        ]
+
+    def save_llm_provider(self, ep: Any) -> None:
+        from datetime import datetime, timezone
+
+        data = ep.model_dump(mode="json")
+        data["api_key"] = (
+            ep.api_key.get_secret_value() if ep.api_key is not None else None
+        )
+        self.conn.execute(
+            "INSERT INTO llm_providers (id, config, updated_at) "
+            "VALUES (?, ?, ?) "
+            "ON CONFLICT(id) DO UPDATE SET config = excluded.config, "
+            "updated_at = excluded.updated_at",
+            (ep.id, json.dumps(data),
+             datetime.now(timezone.utc).isoformat()),
+        )
+        self.conn.commit()
+
+    def delete_llm_provider(self, provider_id: str) -> bool:
+        return self._delete_config("llm_providers", provider_id)
+
+    def get_setting(self, key: str) -> str | None:
+        row = self.conn.execute(
+            "SELECT value FROM settings WHERE key = ?", (key,)
+        ).fetchone()
+        return row["value"] if row else None
+
+    def set_setting(self, key: str, value: str) -> None:
+        self.conn.execute(
+            "INSERT INTO settings (key, value) VALUES (?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (key, value),
+        )
+        self.conn.commit()
 
     def list_dashboards(self) -> list[Any]:
         from runpilot.config.schema import DashboardConfig

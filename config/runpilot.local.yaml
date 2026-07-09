@@ -1,21 +1,25 @@
-# Local demo config — pairs with scripts/sim_feed.py (no real PLCs needed).
+# Local demo config — a simulated high-speed bottling plant (600 bpm).
+# Pairs with scripts/sim_feed.py (live feed) + scripts/seed_demo.py
+# (one-shot: 24h history, ISA-95 asset tree, production records).
 #
 #   docker run -d --name runpilot-nats -p 4222:4222 nats:2-alpine
+#   uv run python scripts/seed_demo.py          # while runpilot is STOPPED
 #   RUNPILOT_ADMIN_PASSWORD=runpilot-local-admin \
 #     uv run runpilot start -c config/runpilot.local.yaml &
-#   uv run python scripts/sim_feed.py demo &      # or: overheating | bearing-wear
-#                                                 #     | downtime | quality-drift
+#   uv run python scripts/sim_feed.py demo &    # or a scenario: --list
+#
 # then open http://localhost:8080 (admin / runpilot-local-admin)
 
 logging:
   level: INFO
   format: console
 
-# disabled: readings come from scripts/sim_feed.py publishing straight onto
-# the bus; the device entry keeps the tags in the builder's palette
+# devices are disabled: readings come from scripts/sim_feed.py publishing
+# straight onto the bus; these entries keep every tag in the builder's
+# palette and the Devices UI (addresses are placeholders)
 devices:
-  - id: sim-modbus
-    name: "Simulated Line PLC"
+  - id: line-plc
+    name: "Line Conveyors & PLC"
     driver: modbus_tcp
     host: 127.0.0.1
     port: 15502
@@ -23,45 +27,247 @@ devices:
     poll_groups:
       - name: fast
         interval_ms: 1000
-        # these mirror the tags scripts/sim_feed.py publishes, so they show
-        # up in the workflow builder palette and the Devices UI
         tags:
-          - {name: motor_temp,      address: "40001", unit: celsius}
-          - {name: conveyor_speed,  address: "40003", unit: mm/s}
-          - {name: motor_vibration, address: "40005", unit: mm/s}
-          - {name: motor_power,     address: "40007", unit: kW}
-          - {name: air_pressure,    address: "40009", unit: bar}
-          - {name: fill_volume,     address: "40011", unit: ml}
-          - {name: run_state,       address: "10001", data_type: bool}
-          - {name: good_count,      address: "40013", data_type: uint32, unit: units}
-          - {name: reject_count,    address: "40015", data_type: uint32, unit: units}
+          - {name: line_speed,       address: "40001", unit: bpm}
+          - {name: infeed_speed,     address: "40003", unit: m/min}
+          - {name: discharge_speed,  address: "40005", unit: m/min}
+          - {name: accumulation_pct, address: "40007", unit: "%"}
+          - {name: labeler_speed,    address: "40009", unit: ppm}
+          - {name: packer_speed,     address: "40011", unit: cpm}
+          - {name: line_run_state,   address: "10001", data_type: bool, writable: true}
+          - {name: good_count,       address: "40013", data_type: uint32, unit: units}
+          - {name: reject_count,     address: "40015", data_type: uint32, unit: units}
+
+  - id: filler
+    name: "Rotary Filler F1"
+    driver: modbus_tcp
+    host: 127.0.0.1
+    port: 15503
+    enabled: false
+    poll_groups:
+      - name: fast
+        interval_ms: 1000
+        tags:
+          - {name: x_axis_velocity,      address: "40001", unit: mm/s}
+          - {name: y_axis_velocity,      address: "40003", unit: mm/s}
+          - {name: filler_motor_current, address: "40005", unit: A}
+          - {name: filler_motor_voltage, address: "40007", unit: V}
+          - {name: filler_motor_rpm,     address: "40009", unit: rpm}
+          - {name: filler_motor_torque,  address: "40011", unit: Nm}
+          - {name: filler_motor_temp,    address: "40013", unit: celsius}
+          - {name: filler_vibration,     address: "40015", unit: mm/s}
+          - {name: fill_volume,          address: "40017", unit: ml}
+          - {name: bowl_level,           address: "40019", unit: "%"}
+
+  - id: capper
+    name: "Capper C1"
+    driver: modbus_tcp
+    host: 127.0.0.1
+    port: 15504
+    enabled: false
+    poll_groups:
+      - name: fast
+        interval_ms: 1000
+        tags:
+          - {name: cap_torque,        address: "40001", unit: Nm}
+          - {name: capper_motor_temp, address: "40003", unit: celsius}
+          - {name: capper_vibration,  address: "40005", unit: mm/s}
+          - {name: capper_speed,      address: "40007", unit: cpm}
+          - {name: capper_run_state,  address: "10001", data_type: bool}
+
+  - id: utilities-elec
+    name: "Main Incomer & MCC Panels"
+    driver: modbus_tcp
+    host: 127.0.0.1
+    port: 15505
+    enabled: false
+    poll_groups:
+      - name: fast
+        interval_ms: 1000
+        tags:
+          - {name: incomer_voltage,    address: "40001", unit: V}
+          - {name: incomer_current,    address: "40003", unit: A}
+          - {name: power_factor,       address: "40005"}
+          - {name: grid_frequency,     address: "40007", unit: Hz}
+          - {name: panel_filling_kw,   address: "40009", unit: kW}
+          - {name: panel_packaging_kw, address: "40011", unit: kW}
+          - {name: panel_utilities_kw, address: "40013", unit: kW}
+          - {name: hvac_kw,            address: "40015", unit: kW}
+
+  - id: compressor
+    name: "Air Compressor AC1"
+    driver: modbus_tcp
+    host: 127.0.0.1
+    port: 15506
+    enabled: false
+    poll_groups:
+      - name: fast
+        interval_ms: 1000
+        tags:
+          - {name: discharge_pressure, address: "40001", unit: bar}
+          - {name: comp_motor_current, address: "40003", unit: A}
+          - {name: comp_motor_temp,    address: "40005", unit: celsius}
+          - {name: air_flow,           address: "40007", unit: Nm3/min}
+          - {name: oil_temp,           address: "40009", unit: celsius}
+          - {name: comp_load_state,    address: "10001", data_type: bool, writable: true}
 
 connectors: []
 
-# seeds the workflow store on first boot (store wins after). The `demo`
-# scenario drives motor_temp past 85 C and ramps vibration, so both of
-# these raise real alarms during a walkthrough.
+# seeds the workflow store on first boot (store wins after; seed_demo.py
+# re-syncs). Raw -> derived transformation showcases: every demo-tour
+# fault segment raises at least one alarm.
 workflows:
   - id: temp-monitor
-    name: "Temperature Monitoring"
-    sources: ["sim-modbus.motor_temp"]
+    name: "Filler Motor Temperature"
+    sources: ["filler.filler_motor_temp"]
     transforms:
-      - id: avg
-        type: rolling_average
-        params: {window_size: 5}
-      - id: alert
-        type: threshold_check
-        inputs: [avg]
-        params: {hi: 85.0, lo: 15.0, severity: high}
+      - {id: avg, type: rolling_average, params: {window_size: 5}}
+      - {id: alert, type: threshold_check, inputs: [avg],
+         params: {hi: 85.0, lo: 15.0, severity: high}}
     destinations: []
     error_policy: skip_and_log
+
   - id: vibration-watch
-    name: "Vibration Anomaly Watch"
-    sources: ["sim-modbus.motor_vibration"]
+    name: "Capper Bearing Anomaly Watch"
+    sources: ["capper.capper_vibration"]
     transforms:
-      - id: detect
-        type: anomaly_detect
-        params: {zscore_threshold: 3.0, severity: medium}
+      - {id: detect, type: anomaly_detect,
+         params: {zscore_threshold: 3.0, severity: medium}}
+    destinations: []
+    error_policy: skip_and_log
+
+  # raw -> derived: three-phase power from V, I, pf (custom code node)
+  - id: electrical-power
+    name: "Incomer Power (V x I x pf)"
+    sources: ["utilities-elec.incomer_voltage", "utilities-elec.incomer_current",
+              "utilities-elec.power_factor"]
+    transforms:
+      - id: calc
+        type: python_code
+        params:
+          code: |
+            import math
+            def transform(readings, state):
+                for r in readings:
+                    state[r["tag_id"]] = r["value"]
+                v = state.get("incomer_voltage")
+                i = state.get("incomer_current")
+                pf = state.get("power_factor")
+                if v is None or i is None or pf is None or not readings:
+                    return []
+                kw = round(math.sqrt(3.0) * v * i * pf / 1000.0, 1)
+                last = readings[-1]
+                return [{"tag_id": "incomer_power_kw",
+                         "device_id": "utilities-elec", "value": kw,
+                         "timestamp": last["timestamp"],
+                         "quality": "good", "unit": "kW"}]
+      - {id: alert, type: threshold_check, inputs: [calc],
+         params: {hi: 210.0, severity: high}}
+    destinations: []
+    error_policy: skip_and_log
+
+  # raw -> derived: stateful kWh integration across four panels
+  - id: energy-accumulator
+    name: "Plant Energy Accumulator (kWh)"
+    sources: ["utilities-elec.panel_filling_kw", "utilities-elec.panel_packaging_kw",
+              "utilities-elec.panel_utilities_kw", "utilities-elec.hvac_kw"]
+    transforms:
+      - id: integrate
+        type: python_code
+        params:
+          code: |
+            def transform(readings, state):
+                kw = state.setdefault("kw", {})
+                ts = state.get("ts")
+                for r in readings:
+                    kw[r["tag_id"]] = r["value"]
+                if not readings:
+                    return []
+                now = readings[-1]["timestamp"]
+                if ts is not None and now > ts:
+                    state["kwh"] = state.get("kwh", 0.0) + \
+                        sum(kw.values()) * (now - ts) / 3600.0
+                state["ts"] = now
+                return [{"tag_id": "energy_today_kwh",
+                         "device_id": "utilities-elec",
+                         "value": round(state.get("kwh", 0.0), 3),
+                         "timestamp": now, "quality": "good", "unit": "kWh"}]
+    destinations: []
+    error_policy: skip_and_log
+
+  # raw -> derived: axis speed magnitude from x/y servo velocities
+  - id: servo-health
+    name: "Servo Axis Speed & Health"
+    sources: ["filler.x_axis_velocity", "filler.y_axis_velocity"]
+    transforms:
+      - id: speed
+        type: python_code
+        params:
+          code: |
+            import math
+            def transform(readings, state):
+                for r in readings:
+                    state[r["tag_id"]] = r["value"]
+                vx = state.get("x_axis_velocity")
+                vy = state.get("y_axis_velocity")
+                if vx is None or vy is None or not readings:
+                    return []
+                return [{"tag_id": "axis_speed", "device_id": "filler",
+                         "value": round(math.sqrt(vx * vx + vy * vy), 1),
+                         "timestamp": readings[-1]["timestamp"],
+                         "quality": "good", "unit": "mm/s"}]
+      - {id: detect, type: anomaly_detect, inputs: [speed],
+         params: {zscore_threshold: 2.5, severity: high}}
+    destinations: []
+    error_policy: skip_and_log
+
+  # expression `where` filter branch + anomaly branch on utilities
+  - id: utilities-watch
+    name: "Utilities Anomaly & PF Watch"
+    sources: ["utilities-elec.power_factor", "utilities-elec.hvac_kw",
+              "compressor.discharge_pressure"]
+    transforms:
+      - {id: pf-only, type: expression,
+         params: {where: "tag_id == 'power_factor'"}}
+      - {id: pf-low, type: threshold_check, inputs: [pf-only],
+         params: {lo: 0.85, severity: medium}}
+      - {id: detect, type: anomaly_detect,
+         params: {zscore_threshold: 3.0, severity: medium}}
+    destinations: []
+    error_policy: skip_and_log
+
+  # expression rewrite: deviation from fill spec (500 ml)
+  - id: quality-spc
+    name: "Fill Volume Deviation (500 ml +/- 3)"
+    sources: ["filler.fill_volume"]
+    transforms:
+      - {id: avg, type: rolling_average, params: {window_size: 10}}
+      - {id: dev, type: expression, inputs: [avg],
+         params: {expression: "value - 500.0"}}
+      - {id: alert, type: threshold_check, inputs: [dev],
+         params: {lo: -3.0, hi: 3.0, severity: high}}
+    destinations: []
+    error_policy: skip_and_log
+
+  # stateful stall detector on the cumulative good counter
+  - id: production-stall
+    name: "Production Stall Detector"
+    sources: ["line-plc.good_count"]
+    transforms:
+      - id: stall
+        type: python_code
+        params:
+          code: |
+            def transform(readings, state):
+                for r in readings:
+                    last = state.get("last")
+                    if last is None or r["value"] > last["v"]:
+                        state["last"] = {"v": r["value"], "ts": r["timestamp"]}
+                    elif r["timestamp"] - last["ts"] > 120:
+                        r["alarm"] = {"severity": "high",
+                                      "message": "Production stalled: no good units in 2 min",
+                                      "threshold": 120}
+                return readings
     destinations: []
     error_policy: skip_and_log
 

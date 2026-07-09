@@ -22,24 +22,33 @@ auto-generated and logged on first boot if unset), and build workflows
 visually: drag device tags → transforms → connectors, deploy, watch live
 counters.
 
-### Demo without hardware
+### Demo without hardware — a simulated high-speed plant
 
-`scripts/sim_feed.py` publishes a realistic factory line straight onto the
-bus (device `sim-modbus`), so the whole product runs with no PLC:
+A full bottling-plant digital twin (5 devices, 38 tags: servo x/y axes,
+motor parameters, utilities/electrical segment, compressor, production
+counters) with 24 h of history, an ISA-95 asset tree, and 8 seeded
+raw→derived workflows:
 
 ```bash
 docker run -d --name nats -p 4222:4222 nats:2-alpine
+uv run python scripts/seed_demo.py            # one-shot: history + assets
 RUNPILOT_ADMIN_PASSWORD=runpilot-local-admin \
   runpilot start -c config/runpilot.local.yaml &
-uv run python scripts/sim_feed.py demo        # or a specific scenario
+uv run python scripts/sim_feed.py demo        # live feed (or a scenario)
 ```
 
-Scenarios (`--list`): `normal`, `overheating` (crosses the 85 °C threshold →
-alarm), `bearing-wear` (rising vibration → anomaly), `downtime` (line stops →
-OEE hit), `energy-spike`, `quality-drift` (out of spec), and `demo` (a
-cycling tour of all of them). The local config declares every simulated tag
-and seeds a temperature-threshold + a vibration-anomaly workflow, so alarms
-fire within a couple of minutes.
+Live scenarios (`--list`): `overheating` (filler crosses 85 °C → alarm),
+`bearing-wear` (capper vibration → anomaly), `downtime` (line stops → OEE
+hit), `energy-spike` (power-factor dip), `quality-drift` (fill volume out
+of 500±3 spec), `capper-jam` (line backs up → stall alarm),
+`servo-degradation` (x/y axis jitter → derived-KPI anomaly), and `demo`
+(a 14-min cycling tour). `--duration N` time-boxes a run for scripted
+demos; `--counts G R` continues production counters from the backfill.
+
+The seeded workflows showcase raw→derived transforms: three-phase power
+from V·I·pf, stateful kWh accumulation, axis-speed magnitude from servo
+velocities, an expression `where`-filter, and a stall detector — all built
+from the same nodes available in the visual builder.
 
 ## Tests
 

@@ -666,3 +666,15 @@ table.tags input { width: 100%; font-size: 11px; padding: 3px 5px; }
 .log-body { margin-top: 12px; }
 .comment { border-left: 2px solid var(--line-bright); padding: 4px 0 4px 12px;
   margin: 8px 0; }
+
+/* ── In-chat charts (AI copilot) ── */
+.chart { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px;
+  background: var(--bg); margin: 8px 0; }
+.chart-title { font-family: var(--mono); font-size: 11px; letter-spacing: 0.04em;
+  color: var(--text); margin-bottom: 6px; }
+.chart svg { width: 100%; height: auto; display: block; }
+.chart-legend { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 6px;
+  align-items: center; }
+.chart-key { font-family: var(--mono); font-size: 10px; color: var(--text-dim);
+  display: inline-flex; align-items: center; gap: 5px; }
+.chart-key i { width: 10px; height: 3px; border-radius: 1px; display: inline-block; }

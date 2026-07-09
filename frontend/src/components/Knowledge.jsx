@@ -258,12 +258,21 @@ function Manuals({ canManuals }) {
   };
   const onFile = (file) => {
     if (!file) return;
+    setNote(`reading ${file.name}…`);
     const reader = new FileReader();
-    reader.onload = () => setForm((f) => ({
-      ...f, open: true, content: reader.result,
-      filename: f.filename || file.name,
-    }));
-    reader.readAsText(file);
+    reader.onload = async () => {
+      try {
+        const b64 = String(reader.result).split(',')[1] || '';
+        const r = await api('/api/ai/knowledge', {
+          method: 'POST', body: { filename: file.name, file_b64: b64 },
+        });
+        setNote(`indexed ${r.chunks_indexed} chunks from ${file.name}`);
+        load();
+      } catch (e) {
+        setNote(`✗ ${e.detail || e.message}`);
+      }
+    };
+    reader.readAsDataURL(file); // any type — server extracts the text
   };
   const del = async (name) => {
     if (!window.confirm(`Remove "${name}" from the knowledge base?`)) return;
@@ -280,10 +289,11 @@ function Manuals({ canManuals }) {
         <span className="spacer" />
         {canManuals && (
           <>
-            <input ref={fileRef} type="file" accept=".md,.txt" hidden
+            <input ref={fileRef} type="file" hidden
+              accept=".md,.txt,.csv,.tsv,.pdf,.xlsx,.xlsm,.docx,.json,.log,.yaml,.yml"
               onChange={(e) => onFile(e.target.files[0])} />
             <button className="ghost" onClick={() => fileRef.current.click()}>
-              ⬆ Upload .md/.txt
+              ⬆ Upload file (PDF / XLSX / DOCX / CSV / TXT)
             </button>
             <button className="primary"
               onClick={() => setForm({ ...form, open: !form.open })}>

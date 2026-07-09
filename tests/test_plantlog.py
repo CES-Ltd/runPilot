@@ -213,3 +213,78 @@ def test_knowledge_delete(log_client, tmp_path):
                          headers=hb).status_code == 200
     docs = client.get("/api/ai/knowledge", headers=hb).json()["documents"]
     assert "pump.md" not in docs
+
+
+# ── robust tool loop + file extraction + charts ─────────────────────
+
+async def test_loop_drops_hallucinated_tool(log_client):
+    """A hallucinated tool (e.g. a skill name) must not crash or leak a raw
+    provider error — the agent gets a correction and keeps going."""
+    from runpilot.ai.agent.loop import PendingActions, run_agent
+    from runpilot.ai.agent.tools import ToolContext, build_registry
+    from runpilot.ai.llm.provider import ChatResult, ToolCall
+    from runpilot.security.auth import User
+    from tests.test_agent import FakeChatLLM
+
+    _, asset_db, audit = log_client
+    full = RunPilotConfig.model_validate({})
+    bogus = ChatResult(content="", tool_calls=[
+        ToolCall(id="1", name="diagnose_motor_vibration", args={})],
+        raw_message={"role": "assistant", "content": "",
+                     "tool_calls": [{"id": "1", "type": "function",
+                                     "function": {"name": "diagnose_motor_vibration",
+                                                  "arguments": "{}"}}]})
+    good = ChatResult(content="The capper looks healthy.")
+    llm = FakeChatLLM(full.ai, [bogus, good])
+    ctx = ToolContext(
+        user=User(id=1, username="op", role=Role.operator, created_at=""),
+        asset_db=asset_db, ts_db=None, audit=audit, config=full,
+        pending=PendingActions(ttl_s=60))
+    events = [e async for e in run_agent(
+        llm, build_registry(), ctx, [{"role": "user", "content": "how's the capper?"}])]
+    texts = [e for e in events if e["type"] == "text"]
+    # no tool_call event for the bogus tool, no raw error, clean final answer
+    assert not any(e["type"] == "tool_call" for e in events)
+    assert not any(e["type"] == "error" for e in events)
+    assert texts[-1]["content"] == "The capper looks healthy."
+
+
+def test_extract_text_formats():
+    import io
+
+    from runpilot.ai.rag.extract import extract_text
+
+    assert "motor_temp" in extract_text("l.csv", b"tag,max\nmotor_temp,85")
+    # xlsx
+    from openpyxl import Workbook
+    wb = Workbook(); ws = wb.active; ws.append(["tag", "max"])
+    ws.append(["capper_vibration", 7.1])
+    buf = io.BytesIO(); wb.save(buf)
+    assert "capper_vibration" in extract_text("limits.xlsx", buf.getvalue())
+    # docx
+    from docx import Document
+    doc = Document(); doc.add_paragraph("Rebuild kit VX9-RK")
+    db = io.BytesIO(); doc.save(db)
+    assert "VX9-RK" in extract_text("m.docx", db.getvalue())
+    # provenance heading prepended
+    assert extract_text("readme.txt", b"hello").startswith("# readme.txt")
+
+
+def test_upload_any_file_type(log_client, tmp_path):
+    import base64
+    import io
+
+    from openpyxl import Workbook
+
+    client, *_ = log_client
+    hb = _auth(client, "boss", "admin12345678!")
+    client.app.state.config.ai.knowledge_dir = str(tmp_path / "kb")
+    wb = Workbook(); wb.active.append(["tag", "max"])
+    wb.active.append(["capper_vibration", 7.1])
+    buf = io.BytesIO(); wb.save(buf)
+    b64 = base64.b64encode(buf.getvalue()).decode()
+    r = client.post("/api/ai/knowledge",
+                    json={"filename": "limits.xlsx", "file_b64": b64}, headers=hb)
+    assert r.status_code == 200
+    docs = client.get("/api/ai/knowledge", headers=hb).json()["documents"]
+    assert "limits.md" in docs  # stored as .md so it re-ingests

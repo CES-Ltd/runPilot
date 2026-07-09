@@ -783,17 +783,40 @@ async def knowledge_status(request: Request) -> JSONResponse:
     dependencies=[Depends(require_permission(Permission.manage_knowledge))],
 )
 async def upload_knowledge(request: Request) -> JSONResponse:
+    """Ingest a manual/SOP from pasted text (`content`) or an uploaded file of
+    any common type (`file_b64` + `filename`: pdf, xlsx, docx, csv, txt, md…).
+    Binary formats are extracted to text and stored as a .md alongside the
+    plain-text ones so they re-ingest on restart."""
+    import base64
+
+    from runpilot.ai.rag.extract import extract_text
+
     body = await request.json()
     filename = str(body.get("filename", ""))
     content = body.get("content")
-    if not filename or not isinstance(content, str):
+    file_b64 = body.get("file_b64")
+    if not filename:
+        return JSONResponse({"detail": "filename required"}, status_code=400)
+
+    if isinstance(file_b64, str) and file_b64:
+        try:
+            data = base64.b64decode(file_b64.split(",")[-1])
+            content = extract_text(filename, data)
+        except ValueError as e:
+            return JSONResponse({"detail": str(e)}, status_code=400)
+        except Exception:
+            return JSONResponse(
+                {"detail": "Could not read that file"}, status_code=400
+            )
+        # store extracted text as .md so it re-ingests from the corpus
+        filename = f"{Path(filename).stem}.md"
+    elif not isinstance(content, str):
         return JSONResponse(
-            {"detail": "filename and content required"}, status_code=400
+            {"detail": "content or file_b64 required"}, status_code=400
         )
-    if Path(filename).suffix not in (".md", ".txt"):
-        return JSONResponse(
-            {"detail": "Only .md and .txt files"}, status_code=400
-        )
+    elif Path(filename).suffix not in (".md", ".txt"):
+        filename = f"{Path(filename).stem}.md"  # normalize pasted text
+
     root = Path(request.app.state.config.ai.knowledge_dir).resolve()
     target = (root / filename).resolve()
     if not target.is_relative_to(root):  # path traversal guard

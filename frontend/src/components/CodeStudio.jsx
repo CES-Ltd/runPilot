@@ -14,6 +14,67 @@ const slug = (s) =>
   s.toLowerCase().trim().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')
     .slice(0, 48) || 'module';
 
+// Show the sandbox reminder at most once per 24h per browser.
+const TIPS_KEY = 'runpilot_sandbox_tips_seen';
+function shouldShowTips() {
+  try {
+    return Date.now() - Number(localStorage.getItem(TIPS_KEY) || 0)
+      > 24 * 3600 * 1000;
+  } catch {
+    return true;
+  }
+}
+
+function SandboxTips({ onDismiss }) {
+  return (
+    <div className="tips-backdrop" onClick={onDismiss}>
+      <div className="tips-modal" onClick={(e) => e.stopPropagation()}>
+        <div className="row">
+          <h3>Notebook sandbox — good to know</h3>
+          <span className="spacer" />
+          <button className="ghost" onClick={onDismiss}>×</button>
+        </div>
+        <p>
+          This notebook runs your code under the <b>same guardrails as
+          deployment</b>, so what runs here runs unchanged when you deploy the
+          node. A few plain-Python idioms are intentionally rejected:
+        </p>
+        <div className="tips-code">
+          <div className="tips-bad">
+            <span className="micro">rejected</span>
+            <code>{'r["value"] *= 2'}</code>
+            <span className="micro">augmented item assignment</span>
+          </div>
+          <div className="tips-good">
+            <span className="micro">use instead</span>
+            <code>{'r["value"] = r["value"] * 2'}</code>
+          </div>
+        </div>
+        <ul className="tips-list">
+          <li>
+            <b>Imports</b> are limited to: math, statistics, json, datetime,
+            time, re, collections, itertools, functools.
+          </li>
+          <li>
+            Attribute traversal via dunders and any file / network / OS access
+            are blocked.
+          </li>
+          <li>
+            Helpers you can call: <code>sample</code>, <code>latest(tag)</code>,{' '}
+            <code>history(tag, hours)</code>, <code>tags()</code>.
+          </li>
+        </ul>
+        <div className="row" style={{ marginTop: 4 }}>
+          <span className="spacer" />
+          <button className="primary" onClick={onDismiss}>
+            Got it — don&apos;t show again today
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function ResultTable({ rows }) {
   const cols = [...new Set(rows.flatMap((r) => Object.keys(r)))];
   return (
@@ -150,6 +211,7 @@ export default function CodeStudio({ node, onUseInWorkflow, onClose }) {
   const [dpFilter, setDpFilter] = useState('');
   const [checkpoint, setCheckpoint] = useState(null); // draft offered to restore
   const [savedAt, setSavedAt] = useState(null);
+  const [showTips, setShowTips] = useState(shouldShowTips);
   const session = useRef(`nb_${Date.now().toString(36)}_${Math.floor(seq += 1)}`);
   const views = useRef({}); // cellId -> CodeMirror EditorView
   const activeCell = useRef(null);
@@ -317,8 +379,14 @@ export default function CodeStudio({ node, onUseInWorkflow, onClose }) {
     loadModules();
   };
 
+  const dismissTips = () => {
+    try { localStorage.setItem(TIPS_KEY, String(Date.now())); } catch { /* */ }
+    setShowTips(false);
+  };
+
   return (
     <div className="studio-backdrop">
+      {showTips && <SandboxTips onDismiss={dismissTips} />}
       <div className="studio">
         <div className="studio-head">
           <span className="brand">RUN<b>PILOT</b></span>

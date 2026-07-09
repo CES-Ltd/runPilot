@@ -578,3 +578,23 @@ table.tags input { width: 100%; font-size: 11px; padding: 3px 5px; }
 .nb-checkpoint { display: flex; align-items: center; gap: 8px;
   border: 1px solid var(--amber-dim); border-radius: 6px; padding: 8px 12px;
   background: rgba(255,176,0,0.06); }
+
+/* ── Notebook sandbox reminder (once / 24h) ── */
+.tips-backdrop { position: fixed; inset: 0; background: rgba(0,0,0,0.6);
+  z-index: 70; display: grid; place-items: center; }
+.tips-modal { width: min(560px, 92vw); background: var(--bg-panel);
+  border: 1px solid var(--line-bright); border-radius: 10px; padding: 20px;
+  box-shadow: 0 20px 60px rgba(0,0,0,0.6); display: flex;
+  flex-direction: column; gap: 12px; }
+.tips-modal h3 { font-size: 15px; }
+.tips-modal p { font-size: 13px; color: var(--text); line-height: 1.55; }
+.tips-code { display: flex; flex-direction: column; gap: 6px;
+  border: 1px solid var(--line); border-radius: 8px; padding: 12px;
+  background: var(--bg); }
+.tips-bad, .tips-good { display: flex; align-items: baseline; gap: 10px; }
+.tips-bad code { color: var(--red); font-family: var(--mono); font-size: 13px; }
+.tips-good code { color: var(--green); font-family: var(--mono); font-size: 13px; }
+.tips-list { font-size: 13px; color: var(--text); line-height: 1.6;
+  padding-left: 20px; display: flex; flex-direction: column; gap: 4px; }
+.tips-list code { font-family: var(--mono); font-size: 0.9em; color: var(--blue);
+  background: rgba(255,255,255,0.05); padding: 1px 5px; border-radius: 4px; }

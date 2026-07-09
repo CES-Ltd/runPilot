@@ -139,6 +139,11 @@ async def run(
     kpi = KPIService(bus, asset_db, ts_db, config, llm=llm)
     await kpi.start()
 
+    from runpilot.alarms import AlarmOps
+
+    alarm_ops = AlarmOps(asset_db, config, connectors=connectors, audit=audit)
+    await alarm_ops.start()
+
     manager = DriverManager(config)
 
     runner = WorkflowRunner(
@@ -206,6 +211,7 @@ async def run(
         await manager.stop()
         await runner.stop()
         await kpi.stop()
+        await alarm_ops.stop()
         if uns:
             await uns.stop()
         await orchestrator.stop()

@@ -215,6 +215,35 @@ export default function Twin({ readOnly }) {
                 )}
               </tbody></table>
 
+              {twin.asset.asset_type === 'equipment' && !readOnly && (
+                <>
+                  <h4 className="micro" style={{ marginTop: 14 }}>
+                    Andon — report downtime
+                  </h4>
+                  <div className="row andon">
+                    {['Jam', 'Changeover', 'Material', 'Break',
+                      'Maintenance', 'Other'].map((reason) => (
+                      <button key={reason} className="ghost"
+                        onClick={async () => {
+                          await api('/api/downtime', {
+                            method: 'POST',
+                            body: {
+                              equipment_id: twin.asset.id,
+                              category: reason === 'Changeover' || reason === 'Break'
+                                ? 'planned' : 'unplanned',
+                              subcategory: reason.toLowerCase(),
+                              reason,
+                            },
+                          });
+                          setNote(`downtime started: ${reason}`);
+                        }}>
+                        {reason}
+                      </button>
+                    ))}
+                  </div>
+                </>
+              )}
+
               {twin.alarms.length > 0 && (
                 <>
                   <h4 className="micro" style={{ marginTop: 14 }}>Alarms</h4>

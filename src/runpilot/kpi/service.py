@@ -221,9 +221,30 @@ class KPIService:
 
         if rows:
             self._ts_db.insert_kpis(rows)
+        raised_tags = set()
         for a in alarms:
+            raised_tags.add(a["tag_id"])
             self._raise_alarm(a, now)
+        self._clear_recovered(raised_tags, now)
         self.flushes_total += 1
+
+    def _clear_recovered(self, raised_tags: set[str], now: datetime) -> None:
+        """KPI alarms auto-clear when their condition stops recurring."""
+        for tag_id in list(self._alarm_last):
+            if tag_id in raised_tags:
+                continue
+            try:
+                cur = self._asset_db.conn.execute(
+                    "UPDATE alarms SET state = 'cleared', cleared_at = ? "
+                    "WHERE tag_id = ? AND state IN ('active', 'acknowledged')",
+                    (now.isoformat(), tag_id),
+                )
+                self._asset_db.conn.commit()
+                if cur.rowcount:
+                    _log.info("kpi.alarm_cleared", tag_id=tag_id)
+            except Exception:
+                _log.exception("kpi.clear_error", tag_id=tag_id)
+            del self._alarm_last[tag_id]
 
     def _cpk_rows(self, asset_id: str, acc: _AssetAcc, now) -> list[dict]:
         usl = float(acc.quality_params["usl"])

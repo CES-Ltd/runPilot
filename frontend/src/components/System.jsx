@@ -12,6 +12,9 @@ function fmtBytes(n) {
 export default function System() {
   const [sys, setSys] = useState(null);
   const [providers, setProviders] = useState([]);
+  const [chain, setChain] = useState([]);
+  const [ollama, setOllama] = useState(null); // {provider_id, models}
+  const [pick, setPick] = useState({});
   const [note, setNote] = useState('');
   const role = getSession()?.role;
   const isAdmin = role === 'admin';
@@ -20,13 +23,16 @@ export default function System() {
   const load = async () => {
     setSys(await api('/api/system'));
     try {
-      setProviders((await api('/api/ai/providers')).providers);
+      const p = await api('/api/ai/providers');
+      setProviders(p.providers);
+      setChain(p.chain || []);
     } catch {
       setProviders([]);
     }
   };
   useEffect(() => {
     load();
+    api('/api/ai/ollama/models').then(setOllama).catch(() => setOllama(null));
     const t = setInterval(load, 5000);
     return () => clearInterval(t);
   }, []);
@@ -38,6 +44,20 @@ export default function System() {
       setNote(r.ok ? `${id}: ✓ ${r.latency_ms}ms` : `${id}: ✗ ${r.error}`);
     } catch (e) {
       setNote(`${id}: ✗ ${e.detail || e.message}`);
+    }
+  };
+  const applyModel = async (id) => {
+    const model = pick[id];
+    if (!model) return;
+    try {
+      const r = await api(`/api/ai/providers/${id}/model`, {
+        method: 'POST', body: { model, make_primary: true },
+      });
+      setNote(`${id} → ${model} (primary; until restart)`);
+      setChain(r.chain);
+      load();
+    } catch (e) {
+      setNote(`✗ ${e.detail || e.message}`);
     }
   };
   const backup = async () => {
@@ -104,14 +124,42 @@ export default function System() {
       <table className="grid"><tbody>
         {providers.map((p) => (
           <tr key={p.id}>
-            <td>{p.id}</td><td className="micro">{p.api_style} · {p.model}</td>
+            <td>
+              {p.id}
+              {chain[0] === p.id && <span className="esc-badge"
+                style={{ borderColor: 'var(--green)', color: 'var(--green)' }}>
+                PRIMARY</span>}
+            </td>
+            <td className="micro">{p.api_style} · {p.model}</td>
             <td className="micro">{p.key_present === false ? '⚠ no key' :
               p.key_present ? '🔑' : ''}</td>
+            <td>
+              {canConfig && p.api_style === 'ollama' && ollama?.models?.length
+                ? (
+                  <span className="row" style={{ gap: 4 }}>
+                    <select value={pick[p.id] || p.model} style={{ maxWidth: 170 }}
+                      onChange={(e) =>
+                        setPick({ ...pick, [p.id]: e.target.value })}>
+                      {[...new Set([p.model, ...ollama.models])].map((m) => (
+                        <option key={m} value={m}>{m}</option>
+                      ))}
+                    </select>
+                    <button className="ghost" onClick={() => applyModel(p.id)}>
+                      Use
+                    </button>
+                  </span>
+                ) : null}
+            </td>
             <td><button className="ghost" onClick={() => testProvider(p.id)}
               disabled={!canConfig}>Test</button></td>
           </tr>
         ))}
         {providers.length === 0 && <tr><td className="micro">AI disabled</td></tr>}
+        {ollama === null && (
+          <tr><td colSpan={5} className="micro">
+            ollama not reachable on localhost:11434
+          </td></tr>
+        )}
       </tbody></table>
 
       {canConfig && (

@@ -283,3 +283,70 @@ def test_config_export_import_roundtrip(plat):
         "/api/system/config/import", json={"yaml": "devices: [{id: x}]"},
         headers=h,
     ).status_code == 422
+
+
+# ── Ollama model selector ───────────────────────────────────────────
+
+class _FakeAsyncClient:
+    """Stands in for httpx.AsyncClient in the ollama models route."""
+
+    models = [{"name": "llama3:latest"}, {"name": "gemma3:4b"}]
+    fail = False
+
+    def __init__(self, **kw):
+        pass
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *a):
+        return False
+
+    async def get(self, url):
+        import types
+
+        if _FakeAsyncClient.fail:
+            raise ConnectionError("down")
+        return types.SimpleNamespace(
+            raise_for_status=lambda: None,
+            json=lambda: {"models": _FakeAsyncClient.models},
+        )
+
+
+def test_ollama_models_endpoint(plat, monkeypatch):
+    import httpx
+
+    client, *_ = plat
+    h = _auth(client)
+    monkeypatch.setattr(httpx, "AsyncClient", _FakeAsyncClient)
+    _FakeAsyncClient.fail = False
+    resp = client.get("/api/ai/ollama/models", headers=h)
+    assert resp.status_code == 200
+    assert resp.json()["models"] == ["llama3:latest", "gemma3:4b"]
+    _FakeAsyncClient.fail = True
+    assert client.get("/api/ai/ollama/models", headers=h).status_code == 502
+
+
+def test_set_provider_model_and_primary(plat):
+    client, _, _, audit = plat
+    h = _auth(client)
+    cfg = client.app.state.config.ai.llm
+    # synthesized legacy config has providers [local, cloud]... default has
+    # no cloud → at least "local" exists
+    pid = cfg.providers[0].id
+    resp = client.post(f"/api/ai/providers/{pid}/model", json={
+        "model": "llama3:latest", "make_primary": True,
+    }, headers=h)
+    assert resp.status_code == 200
+    assert cfg.providers[0].model == "llama3:latest"
+    assert cfg.chain[0] == pid
+    assert resp.json()["persisted"] is False
+    assert any(e.action == "llm_model_change" for e in audit.query())
+    # guards
+    assert client.post("/api/ai/providers/ghost/model",
+                       json={"model": "x"}, headers=h).status_code == 404
+    assert client.post(f"/api/ai/providers/{pid}/model",
+                       json={}, headers=h).status_code == 400
+    hv = _auth(client, "view", "viewer1234567!")
+    assert client.post(f"/api/ai/providers/{pid}/model",
+                       json={"model": "x"}, headers=hv).status_code == 403

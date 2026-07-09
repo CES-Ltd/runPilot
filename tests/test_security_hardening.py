@@ -149,14 +149,17 @@ def test_brute_force_lockout(app_client):
 # ── Alarm state machine ─────────────────────────────────────────
 
 
-def test_alarm_must_be_acked_before_clear():
+def test_cleared_alarm_is_terminal():
+    # auto-clear (active→cleared) is legal since the alarm suite; the
+    # invariant that matters is that cleared alarms can't be revived
     a = Alarm(
         id="a1", tag_id="t1", device_id="d1",
         severity="high", category="process",
         message="test", trigger_value=1.0, threshold=2.0,
     )
+    a.transition(AlarmState.cleared)
     with pytest.raises(ValueError):
-        a.transition(AlarmState.cleared)
+        a.transition(AlarmState.acknowledged)
 
 
 # ── Expired session ─────────────────────────────────────────────

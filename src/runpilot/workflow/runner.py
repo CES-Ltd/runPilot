@@ -56,7 +56,10 @@ class _Slot:
         "readings_in": 0,
         "readings_out": 0,
         "alarms_raised": 0,
+        "alarms_suppressed": 0,
     })
+    clear_streak: dict[str, int] = field(default_factory=dict)
+    raise_times: dict[str, list[float]] = field(default_factory=dict)
 
 
 def _to_dict(r: TagReading) -> dict[str, Any]:
@@ -246,9 +249,58 @@ class WorkflowRunner:
                 )
                 break
 
+    def _alarm_cfg(self) -> Any:
+        return getattr(self._config, "alarms", None) if self._config else None
+
+    def _auto_clear(self, slot: _Slot, readings: list[dict[str, Any]]) -> None:
+        """Return-to-normal: N consecutive alarm-free batches for a tag
+        clears its open alarm (hysteresis against flapping)."""
+        cfg = self._alarm_cfg()
+        threshold = cfg.auto_clear_batches if cfg else 3
+        alarmed = {str(r.get("tag_id")) for r in readings if r.get("alarm")}
+        seen = {str(r.get("tag_id")) for r in readings if r.get("tag_id")}
+        for tag_id in seen:
+            if tag_id in alarmed:
+                slot.clear_streak[tag_id] = 0
+                continue
+            streak = slot.clear_streak.get(tag_id, 0) + 1
+            slot.clear_streak[tag_id] = streak
+            if streak < threshold:
+                continue
+            try:
+                conn = self._asset_db.conn
+                cur = conn.execute(
+                    "UPDATE alarms SET state = 'cleared', cleared_at = ? "
+                    "WHERE tag_id = ? AND state IN ('active', 'acknowledged')",
+                    (datetime.now(timezone.utc).isoformat(), tag_id),
+                )
+                conn.commit()
+                if cur.rowcount:
+                    _log.info("workflow.alarm_auto_cleared", tag_id=tag_id)
+            except Exception:
+                _log.exception("workflow.auto_clear_error", tag_id=tag_id)
+            slot.clear_streak[tag_id] = 0
+
+    def _flood_capped(self, slot: _Slot, tag_id: str) -> bool:
+        """Per-tag raise-rate cap (raises/min) — dedupe's second line."""
+        import time as _time
+
+        cfg = self._alarm_cfg()
+        cap = cfg.flood_rate_cap_per_min if cfg else 6
+        now = _time.monotonic()
+        times = [t for t in slot.raise_times.get(tag_id, []) if now - t < 60]
+        if len(times) >= cap:
+            slot.raise_times[tag_id] = times
+            slot.status["alarms_suppressed"] += 1
+            return True
+        times.append(now)
+        slot.raise_times[tag_id] = times
+        return False
+
     def _persist_alarms(
         self, cfg: WorkflowConfig, slot: _Slot, readings: list[dict[str, Any]]
     ) -> None:
+        self._auto_clear(slot, readings)
         for r in readings:
             alarm = r.get("alarm")
             if not alarm:
@@ -258,6 +310,8 @@ class WorkflowRunner:
                 severity = "medium"
             message = str(alarm.get("message", "workflow alarm"))
             tag_id = str(r.get("tag_id", "unknown"))
+            if self._flood_capped(slot, tag_id):
+                continue
             try:
                 conn = self._asset_db.conn
                 # one active alarm per tag — messages embed the live value,

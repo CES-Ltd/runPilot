@@ -315,14 +315,31 @@ ai:
   enabled: true
   knowledge_dir: knowledge/
   llm:
-    provider: litellm
-    model: "ollama/phi3:mini"
-    fallback_to_cloud: true
-    cloud_provider: anthropic
-    cloud_model: "claude-haiku-4-5"  # set ANTHROPIC_API_KEY for real AI chat
+    # local Ollama first (pick any installed model from the System page
+    # selector at runtime), Anthropic cloud as fallback
+    providers:
+      - id: local-ollama
+        api_style: ollama
+        model: "llama3:latest"
+        base_url: "http://localhost:11434"
+      - id: cloud
+        api_style: anthropic
+        model: "claude-haiku-4-5"
+        api_key_env: ANTHROPIC_API_KEY
+    chain: [local-ollama, cloud]
   agent:
     enabled: true
-    cloud_first: true
+    cloud_first: false  # demo uses the selected Ollama model for chat too
+
+# alarm operations: auto-clear after 3 in-range batches, flood cap 6/min,
+# unacked high alarms escalate to critical after 10 min
+alarms:
+  auto_clear_batches: 3
+  flood_rate_cap_per_min: 6
+  escalation:
+    after_min: 10
+    severities: [high, critical]
+    bump_to: critical
 
 security:
   auth_enabled: true

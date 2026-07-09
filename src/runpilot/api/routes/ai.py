@@ -100,6 +100,73 @@ async def test_provider(request: Request, provider_id: str) -> JSONResponse:
     return JSONResponse(result, status_code=200 if result["ok"] else 502)
 
 
+def _ollama_base(request: Request) -> tuple[str | None, str]:
+    """(provider_id, base_url) of the first ollama-style endpoint."""
+    for p in request.app.state.config.ai.llm.providers:
+        if p.api_style == "ollama" or (
+            p.api_style == "litellm" and p.model.startswith("ollama/")
+        ):
+            return p.id, (p.base_url or "http://localhost:11434")
+    return None, "http://localhost:11434"
+
+
+@router.get(
+    "/ollama/models",
+    dependencies=[Depends(require_permission(Permission.view_data))],
+)
+async def ollama_models(request: Request) -> JSONResponse:
+    """Installed models from the local Ollama API — feeds the selector."""
+    import httpx
+
+    provider_id, base = _ollama_base(request)
+    try:
+        async with httpx.AsyncClient(timeout=3.0) as client:
+            resp = await client.get(f"{base}/api/tags")
+            resp.raise_for_status()
+            models = [m["name"] for m in resp.json().get("models", [])]
+    except Exception as exc:
+        return JSONResponse(
+            {"detail": f"Ollama unreachable at {base}: {exc}"},
+            status_code=502,
+        )
+    return JSONResponse({
+        "provider_id": provider_id, "base_url": base, "models": models,
+    })
+
+
+@router.post(
+    "/providers/{provider_id}/model",
+    dependencies=[Depends(require_permission(Permission.modify_config))],
+)
+async def set_provider_model(request: Request, provider_id: str) -> JSONResponse:
+    """Switch a provider's model at runtime (e.g. pick an Ollama model for
+    a demo). Optionally promote the provider to the front of the fallback
+    chain. Lives until restart — the boot YAML still owns the AI section."""
+    body = await request.json()
+    model = str(body.get("model", "")).strip()
+    if not model:
+        return JSONResponse({"detail": "model required"}, status_code=400)
+    cfg = request.app.state.config.ai.llm
+    ep = next((p for p in cfg.providers if p.id == provider_id), None)
+    if ep is None:
+        return JSONResponse({"detail": "unknown provider"}, status_code=404)
+    before = ep.model
+    ep.model = model
+    if body.get("make_primary"):
+        cfg.chain = [provider_id] + [c for c in cfg.chain if c != provider_id]
+    request.app.state.audit.log_event(
+        user_id=request.state.user.id,
+        action="llm_model_change",
+        target=provider_id,
+        before={"model": before},
+        after={"model": model, "chain": cfg.chain},
+    )
+    return JSONResponse({
+        "provider_id": provider_id, "model": model, "chain": cfg.chain,
+        "persisted": False,
+    })
+
+
 @router.post("/actions/{action_id}/confirm")
 async def confirm_action(request: Request, action_id: str) -> JSONResponse:
     pending = getattr(request.app.state, "pending_actions", None)

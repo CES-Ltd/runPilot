@@ -8,10 +8,13 @@ import Users from './components/Users.jsx';
 import System from './components/System.jsx';
 import Dashboard from './components/Dashboard.jsx';
 import Twin from './components/Twin.jsx';
+import Alarms from './components/Alarms.jsx';
+import Kiosk from './components/Kiosk.jsx';
 
 const NAV = [
   { key: 'dashboards', label: 'Dashboards' },
   { key: 'assets', label: 'Assets' },
+  { key: 'alarms', label: 'Alarms' },
   { key: 'workflows', label: 'Workflows' },
   { key: 'devices', label: 'Devices' },
   { key: 'users', label: 'Users', adminOnly: true },
@@ -25,6 +28,13 @@ export default function App() {
 
   if (!session) return <Login onLogin={setSessionState} />;
   const readOnly = session.role === 'viewer';
+  if (view.name === 'kiosk' ||
+      new URLSearchParams(window.location.search).get('kiosk') === '1') {
+    return <Kiosk onExit={() => {
+      window.history.replaceState(null, '', window.location.pathname);
+      setView({ name: 'dashboards' });
+    }} />;
+  }
   const section = view.name === 'editor' ? 'workflows' : view.name;
 
   return (
@@ -47,6 +57,9 @@ export default function App() {
           )}
         </nav>
         <span className="spacer" />
+        <button className="ghost" onClick={() => setView({ name: 'kiosk' })}>
+          Kiosk
+        </button>
         <span className="micro">
           {session.username} · {session.role}
         </span>
@@ -84,6 +97,7 @@ export default function App() {
       )}
       {view.name === 'dashboards' && <Dashboard readOnly={readOnly} />}
       {view.name === 'assets' && <Twin readOnly={readOnly} />}
+      {view.name === 'alarms' && <Alarms readOnly={readOnly} />}
       {view.name === 'devices' && <Devices readOnly={readOnly} />}
       {view.name === 'users' && <Users />}
       {view.name === 'system' && <System />}

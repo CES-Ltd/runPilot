@@ -38,50 +38,52 @@ modules; land data into the cloud analytics the customer already owns.
 
 ## Roadmap
 
-### Horizon 1 — remove the last friction from day one (weeks)
+### Horizon 1 — remove the last friction from day one  ✅ SHIPPED
 
-1. ✅ **Browser device management + tag browse + CSV + AI mapper** — *shipped*.
-   Tags are now discovered/imported, not hand-typed in YAML.
-2. **Dashboards-lite** — built-in tile grid (live value, sparkline, gauge,
-   KPI card, alarm list) on the existing LiveFeed/history APIs; the
-   self-sufficiency piece still missing for a demo without Grafana.
-3. **Alarm management suite** — auto-clear on return-to-normal, shelving,
-   escalation policies, flood suppression (the AI triage skill exists;
-   make the state machine do the work).
-4. **Sparkplug B** — both ingest and publish; instant compatibility with
-   the Ignition/HiveMQ UNS ecosystem.
-5. **Database & cloud sinks** — TimescaleDB/PostgreSQL, InfluxDB, S3/Blob,
-   AWS IoT Core, Azure IoT Hub, GCP Pub/Sub (the connector registry makes
-   each a ~150-line addition).
-6. **KPI framework + insight apps** — a `tag_class` binding layer feeding
-   OEE, energy, predictive-maintenance, quality (SPC), anomaly, and
-   digital-twin views. Aggregator-scoped: primitives + KPI computers + LLM
-   narration, *not* MES modules (even Litmus ships no turnkey OEE app —
-   the differentiator is the LLM "why", not the metric).
+1. ✅ **Browser device management + tag browse + CSV + AI mapper** — tags
+   are discovered/imported, not hand-typed in YAML.
+2. ✅ **Dashboards-lite** — built-in 12-col tile grid (live value, gauge,
+   sparkline, alarm list, KPI card), YAML-seeded, no Grafana needed.
+3. ✅ **Alarm management suite** — auto-clear on return-to-normal (with
+   hysteresis), shelving, escalation policies with connector
+   notifications, per-tag flood caps.
+4. ✅ **Sparkplug B** — publish (NBIRTH/NDATA with aliasing, hand-rolled
+   minimal protobuf, zero new deps). Ingest: use the MQTT driver.
+5. ✅ **Database & cloud sinks** — TimescaleDB/PostgreSQL, InfluxDB,
+   S3/MinIO archival, AWS IoT Core (MQTT+x509), Azure IoT Hub (SAS),
+   GCP Pub/Sub — all behind the registry with store-and-forward.
+   *Beta: mock-verified, not yet run against live cloud accounts.*
+6. ✅ **KPI framework + six insight apps** — `tag_class` bindings feed
+   OEE (A×P×Q with parent rollup), energy baselines + overspend alarms,
+   predictive-maintenance health scores (IsolationForest w/ stats
+   fallback), SPC (X-bar/R, EWMA, Cp/Cpk), anomaly v2, and a digital-twin
+   asset mirror. Primitives + LLM narration, not MES modules.
 
 ### Horizon 2 — from pilot to plant (months)
 
-7. **Fleet management** — a lightweight cloud plane to enroll edge boxes,
-   push signed config/workflow bundles, and roll back; finish the
-   store-and-forward cloud sync (transport stub exists).
-8. **Predictive maintenance starter** — Isolation Forest on-edge (config
-   flag already reserved), model registry, "days to threshold" trend
-   projections surfaced as maintenance advisories.
-9. **Unified Namespace mode** — publish everything into a structured UNS
-   topic tree derived from the ISA-95 asset model, so RunPilot slots into
-   existing enterprise architectures instead of competing with them.
-10. **Operator andon + shift log** — one-tap downtime reasons at the line,
-    AI-drafted shift handover reports from alarms/production data.
-11. **Report pack** — scheduled OEE/energy/alarm PDF or email digests
-    (management buy-in is what funds step two).
-12. **Digital twin lite** — asset-centric view: per-equipment page with
-    live tags, history, alarms, maintenance notes, and AI summary.
+7. **Fleet management** — a cloud plane to enroll edge boxes, push signed
+   config/workflow bundles, roll back. ✅ *Store-and-forward transport
+   shipped* (sync-agent: MQTT/HTTPS, bandwidth-governed, alarm-priority);
+   the central console remains (needs a second product surface).
+8. ✅ **Predictive maintenance starter** — IsolationForest on-edge with
+   statistical fallback, 0–100 health scores, health alarms + LLM
+   explanation. Remaining: model registry, "days to threshold" RUL.
+9. ✅ **Unified Namespace mode** — UNS publisher maps bound tags to
+   enterprise/site/area/line/equipment/tag over any MQTT connector;
+   AI auto-contextualization proposes the hierarchy from a tag dump.
+10. ✅ **Operator andon + shift log** — one-tap downtime reasons (Twin
+    page + kiosk), AI-drafted shift-handover + daily reports from
+    alarms/production/KPIs.
+11. **Report pack** — ✅ markdown/JSON handover + daily endpoints shipped;
+    PDF + scheduler deferred (dependency tax; external cron covers it).
+12. ✅ **Digital twin lite** — per-asset page: live bound values, KPIs,
+    health badge, alarms, bindings editor, sparklines.
 
 ### Horizon 3 — the human-centric differentiators (quarters)
 
-13. **Operator copilot at the line** — voice/kiosk chat grounded in the
-    plant's own manuals (RAG) and live data; multilingual for real
-    workforces.
+13. **Operator copilot at the line** — ✅ *kiosk mode shipped* (fullscreen
+    per-asset live tiles + andon + AI chat over the agent tools, `?kiosk=1`).
+    Remaining: voice input, multilingual, dedicated hardware packaging.
 14. **Energy & sustainability module** — kWh/unit tracking, idle-load
     detection, CO₂ reporting; often the fastest ROI story in the first
     smart-factory business case.

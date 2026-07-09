@@ -147,6 +147,30 @@ are always env-var *names*, never literals:
 The legacy single-provider fields still work (auto-synthesized). See the
 `llm.providers` / `llm.chain` example in [config/runpilot.yaml](config/runpilot.yaml).
 
+## Dashboards, digital twin & insight apps
+
+- **Dashboards** — built-in tile grid (live value, gauge, sparkline, alarm
+  list, KPI card); browser-editable, YAML-seeded, no Grafana required.
+- **Assets (digital twin)** — ISA-95 tree with per-equipment live mirror:
+  bound values, KPIs, health badge, alarms, sparklines. **✨ AI
+  contextualize** proposes the hierarchy + tag-class bindings from your
+  raw tag list; one click applies it.
+- **KPI framework** — bind tags to semantic classes (run_state, counters,
+  power/energy, quality, vibration…) and the edge computes **OEE**
+  (availability × performance × quality, rolled up equipment→line),
+  **energy** baselines with overspend alarms, **predictive-maintenance
+  health scores** (IsolationForest when sklearn is present, statistical
+  fallback always), **SPC** (X-bar/R, EWMA, Cp/Cpk transforms), and an
+  **anomaly feed** (`/api/alarms?category=anomaly`) — each with optional
+  LLM "why" narration. `GET /api/kpi/latest`, `get_kpis` agent tool.
+- **Alarm suite** — auto-clear on return-to-normal (hysteresis), shelving,
+  escalation policies (severity bump + connector notification), per-tag
+  flood caps; Alarms view with filters and one-click **AI shift-handover
+  report** (also `GET /api/reports/daily`).
+- **Operator kiosk** — fullscreen line view (`?kiosk=1` or the Kiosk
+  button): big live tiles, one-tap andon downtime reasons, and the AI
+  copilot grounded in live plant data.
+
 ## Output streams
 
 MQTT and HTTP webhooks in core; `pip install 'runpilot[streams]'` adds

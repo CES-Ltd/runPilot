@@ -40,18 +40,21 @@ def test_alarm_invalid_transition():
         severity="low", category="equipment",
         message="test", trigger_value=1.0, threshold=2.0,
     )
+    a.transition(AlarmState.cleared)  # active→cleared = auto-clear (legal)
     with pytest.raises(ValueError, match="Invalid transition"):
-        a.transition(AlarmState.cleared)
+        a.transition(AlarmState.acknowledged)  # cleared is terminal
 
 
-def test_alarm_cannot_skip_ack_to_clear():
+def test_alarm_auto_clear_from_active():
+    # ISA-18.2-lite: return-to-normal may clear an unacked alarm; the
+    # timestamps must record it
     a = Alarm(
         id="a3", tag_id="t1", device_id="d1",
         severity="info", category="quality",
         message="test", trigger_value=1.0, threshold=2.0,
     )
-    with pytest.raises(ValueError, match="Invalid transition"):
-        a.transition(AlarmState.cleared)
+    a.transition(AlarmState.cleared)
+    assert a.cleared_at is not None and a.acknowledged_at is None
 
 
 def test_oee_calculation():

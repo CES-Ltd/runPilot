@@ -400,3 +400,34 @@ table.tags input { width: 100%; font-size: 11px; padding: 3px 5px; }
 .health-badge { border: 1px solid; border-radius: 12px; padding: 2px 10px;
   font-size: 11px; margin-left: 10px; }
 .proposal ul { margin: 6px 0 8px 16px; }
+
+/* alarms view + modal + andon (phase 8) */
+.esc-badge { font-size: 8px; border: 1px solid var(--red); color: var(--red);
+  border-radius: 3px; padding: 0 3px; margin-left: 5px; vertical-align: middle; }
+.sev-critical .sev, .sev-high .sev { color: var(--red); }
+.sev-medium .sev { color: var(--amber); }
+.modal-backdrop { position: fixed; inset: 0; background: rgba(0,0,0,0.65);
+  display: grid; place-items: center; z-index: 40; }
+.modal { width: min(720px, 92vw); max-height: 80vh; overflow-y: auto;
+  background: var(--bg-panel); border: 1px solid var(--line-bright);
+  padding: 18px; }
+.report { font-family: var(--mono); font-size: 12px; white-space: pre-wrap;
+  margin-top: 10px; color: var(--text); }
+.andon { flex-wrap: wrap; }
+
+/* operator kiosk (phase 10 thin slice) */
+.kiosk { height: 100%; display: flex; flex-direction: column; padding: 14px 20px; gap: 12px; }
+.kiosk-head { gap: 14px; }
+.kiosk-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
+.kiosk-tile { border: 1px solid var(--line); background: var(--panel);
+  border-radius: 10px; padding: 14px; display: flex; flex-direction: column;
+  align-items: center; gap: 4px; }
+.kiosk-tile b { font-size: 34px; }
+.kiosk-andon button { font-size: 16px; padding: 14px 22px; }
+.kiosk-chat { flex: 1; overflow-y: auto; border: 1px solid var(--line);
+  border-radius: 8px; padding: 12px; background: var(--bg-raised);
+  display: flex; flex-direction: column; gap: 10px; }
+.chat-msg.user div { color: var(--amber); }
+.chat-msg.tool div { color: var(--text-dim); font-family: var(--mono); font-size: 11px; }
+.chat-msg div { margin-top: 2px; white-space: pre-wrap; }
+.kiosk-ask input { font-size: 15px; }

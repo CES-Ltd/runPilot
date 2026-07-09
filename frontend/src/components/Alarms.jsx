@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { api } from '../api.js';
+import Markdown from './Markdown.jsx';
 
 const STATES = ['active', 'acknowledged', 'cleared', ''];
 const SEVERITIES = ['', 'critical', 'high', 'medium', 'low', 'info'];
@@ -122,7 +123,7 @@ export default function Alarms({ readOnly }) {
                 navigator.clipboard.writeText(report.markdown)}>Copy</button>
               <button className="ghost" onClick={() => setReport(null)}>×</button>
             </div>
-            <pre className="report">{report.markdown}</pre>
+            <Markdown className="report">{report.markdown}</Markdown>
           </div>
         </div>
       )}

@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { api, getSession } from '../api.js';
+import Markdown from './Markdown.jsx';
 
 /* Operator kiosk — fullscreen line view: big live tiles for one asset,
    one-tap andon, and the AI copilot. Reuses /api/ai/chat SSE. */
@@ -10,11 +11,18 @@ export default function Kiosk({ onExit }) {
     localStorage.getItem('kiosk_asset') || '',
   );
   const [twin, setTwin] = useState(null);
+  // chat: finalized turns [{role:'user'|'assistant', content}]
   const [chat, setChat] = useState([]);
+  // live: the in-progress copilot turn {tools:[names], text, error}
+  const [live, setLive] = useState(null);
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState('');
   const chatEnd = useRef(null);
+
+  useEffect(() => {
+    chatEnd.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [chat, live]);
 
   useEffect(() => {
     api('/api/assets').then((a) => {
@@ -50,6 +58,7 @@ export default function Kiosk({ onExit }) {
     const history = [...chat, { role: 'user', content: q }];
     setChat(history);
     setBusy(true);
+    setLive({ tools: [], text: '', error: null });
     try {
       const resp = await fetch('/api/ai/chat', {
         method: 'POST',
@@ -57,14 +66,16 @@ export default function Kiosk({ onExit }) {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${getSession().token}`,
         },
-        body: JSON.stringify({
-          messages: history.filter((m) => m.role !== 'tool'),
-        }),
+        body: JSON.stringify({ messages: history }),
       });
+      if (!resp.ok || !resp.body) {
+        throw new Error(`chat ${resp.status}`);
+      }
       const reader = resp.body.getReader();
       const dec = new TextDecoder();
       let buf = '';
       let answer = '';
+      let errMsg = null;
       for (;;) {
         const { done, value } = await reader.read();
         if (done) break;
@@ -75,19 +86,29 @@ export default function Kiosk({ onExit }) {
           if (!line.startsWith('data:')) continue;
           const ev = JSON.parse(line.slice(5));
           if (ev.type === 'tool_call') {
-            setChat((c) => [...c.filter((m) => m.role !== 'tool'),
-              { role: 'tool', content: `⚙ ${ev.name}…` }]);
+            setLive((l) => ({ ...l, tools: [...l.tools, ev.name] }));
+          } else if (ev.type === 'proposal') {
+            setLive((l) => ({ ...l, tools: [...l.tools, `proposed: ${ev.tool}`] }));
+          } else if (ev.type === 'text') {
+            answer = ev.content;
+            setLive((l) => ({ ...l, text: answer }));
+          } else if (ev.type === 'error') {
+            errMsg = ev.detail || 'error';
+            setLive((l) => ({ ...l, error: errMsg }));
           }
-          if (ev.type === 'text') answer = ev.content;
         }
       }
-      setChat((c) => [...c.filter((m) => m.role !== 'tool'),
-        { role: 'assistant', content: answer || '(no answer)' }]);
+      setChat((c) => [...c, {
+        role: 'assistant',
+        content: answer || (errMsg ? `⚠ ${errMsg}` : '_(no answer)_'),
+      }]);
     } catch (e) {
-      setChat((c) => [...c, { role: 'assistant', content: `error: ${e.message}` }]);
+      setChat((c) => [...c, {
+        role: 'assistant', content: `⚠ ${e.message}`,
+      }]);
     } finally {
+      setLive(null);
       setBusy(false);
-      chatEnd.current?.scrollIntoView({ behavior: 'smooth' });
     }
   };
 
@@ -139,20 +160,55 @@ export default function Kiosk({ onExit }) {
       </div>
 
       <div className="kiosk-chat">
+        {chat.length === 0 && !live && (
+          <div className="chat-empty">
+            <span className="micro">copilot ready</span>
+            <div>Ask about this line — health, alarms, KPIs, or a manual.</div>
+            <div className="chat-suggest">
+              {['Why is the capper vibrating?',
+                'Summarize current alarms',
+                "What's the OEE this shift?"].map((s) => (
+                <button key={s} className="ghost" onClick={() => {
+                  setInput(s);
+                }}>{s}</button>
+              ))}
+            </div>
+          </div>
+        )}
         {chat.map((m, i) => (
-          <div key={i} className={`chat-msg ${m.role}`}>
-            <span className="micro">{m.role === 'user' ? 'you' :
-              m.role === 'tool' ? '' : 'copilot'}</span>
-            <div>{m.content}</div>
+          <div key={i} className={`bubble-row ${m.role}`}>
+            <span className="bubble-role">{m.role === 'user' ? 'you' : 'copilot'}</span>
+            <div className={`bubble ${m.role}`}>
+              {m.role === 'user'
+                ? <div className="user-text">{m.content}</div>
+                : <Markdown>{m.content}</Markdown>}
+            </div>
           </div>
         ))}
+        {live && (
+          <div className="bubble-row assistant">
+            <span className="bubble-role">copilot</span>
+            <div className="bubble assistant">
+              {live.tools.map((t, i) => (
+                <div className="tool-chip" key={i}>⚙ {t}…</div>
+              ))}
+              {live.text
+                ? <Markdown>{live.text}</Markdown>
+                : (
+                  <span className="thinking" aria-label="thinking">
+                    <span /><span /><span />
+                  </span>
+                )}
+            </div>
+          </div>
+        )}
         <div ref={chatEnd} />
       </div>
       <div className="row kiosk-ask">
         <input placeholder="ask the copilot — e.g. why is the capper vibrating?"
           value={input} onChange={(e) => setInput(e.target.value)}
           onKeyDown={(e) => e.key === 'Enter' && ask()} />
-        <button className="primary" onClick={ask} disabled={busy}>
+        <button className="primary" onClick={ask} disabled={busy || !input.trim()}>
           {busy ? '…' : 'Ask'}
         </button>
       </div>

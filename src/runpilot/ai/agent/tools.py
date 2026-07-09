@@ -242,6 +242,26 @@ async def _search_knowledge(
     return json.dumps(results)
 
 
+async def _search_plant_log(
+    ctx: ToolContext, query: str | None = None, asset_id: str | None = None,
+    status: str | None = None,
+) -> str:
+    entries = ctx.asset_db.list_log_entries(
+        asset_id=asset_id, status=status, query=query, limit=15,
+    )
+    out = []
+    for e in entries:
+        full = ctx.asset_db.get_log_entry(e["id"]) or e
+        out.append({
+            "id": e["id"], "title": e["title"], "body": e["body"],
+            "asset_id": e["asset_id"], "category": e["category"],
+            "status": e["status"], "author": e["author"],
+            "created_at": e["created_at"],
+            "comments": [c["body"] for c in full.get("comments", [])],
+        })
+    return json.dumps(out) if out else "No matching plant-log entries."
+
+
 async def _get_workflow_status(
     ctx: ToolContext, workflow_id: str | None = None
 ) -> str:
@@ -340,6 +360,16 @@ def build_registry() -> ToolRegistry:
         parameters={"query": string, "asset_id": string, "top_k": num},
         required=["query"],
         handler=_search_knowledge,
+        permission=Permission.view_data,
+    ))
+    reg.register(Tool(
+        name="search_plant_log",
+        description="Search the technician plant log: past issues, fixes, and "
+                    "notes logged against equipment (with their comment "
+                    "threads). Use this to see what technicians did last time "
+                    "a similar problem occurred.",
+        parameters={"query": string, "asset_id": string, "status": string},
+        handler=_search_plant_log,
         permission=Permission.view_data,
     ))
     reg.register(Tool(

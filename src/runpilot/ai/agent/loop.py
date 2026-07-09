@@ -148,11 +148,25 @@ async def run_agent(
                 "content": _truncate(output, agent_cfg.max_tool_result_chars),
             })
     else:
-        yield {
-            "type": "text",
-            "content": "Stopped after the tool-call limit; ask me to continue "
-                       "if you need more.",
-        }
+        # hit the tool-call cap — force a final answer from everything
+        # gathered so far (no tools this turn) rather than bailing with a
+        # canned "stopped" message; the user asked a question, answer it
+        messages.append({
+            "role": "user",
+            "content": "Answer now using the information you've gathered. "
+                       "Do not call any more tools.",
+        })
+        try:
+            final = await llm.chat(messages, tools=[])
+            yield {
+                "type": "text",
+                "content": final.content
+                or "I gathered the data but couldn't form a complete answer "
+                   "— ask a more specific question and I'll dig further.",
+            }
+        except Exception as exc:
+            log.exception("agent.final_answer_error")
+            yield {"type": "error", "detail": str(exc)}
 
     yield {"type": "done"}
 

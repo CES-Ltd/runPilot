@@ -823,3 +823,29 @@ async def upload_knowledge(request: Request) -> JSONResponse:
         details={"chunks": ingested},
     )
     return JSONResponse({"detail": "Saved", "chunks_indexed": ingested})
+
+
+@router.delete(
+    "/knowledge/{filename}",
+    dependencies=[Depends(require_permission(Permission.manage_knowledge))],
+)
+async def delete_knowledge(request: Request, filename: str) -> JSONResponse:
+    """Remove a manual: delete the file and drop its chunks from the index."""
+    root = Path(request.app.state.config.ai.knowledge_dir).resolve()
+    target = (root / filename).resolve()
+    if not target.is_relative_to(root) or "skills" in target.parts:
+        return JSONResponse({"detail": "Invalid filename"}, status_code=400)
+    if target.exists():
+        target.unlink()
+    retriever = getattr(request.app.state, "retriever", None)
+    if retriever is not None:
+        # drop chunks whose source is this file, then it's gone from search
+        retriever._store = [
+            d for d in retriever._store
+            if d["metadata"].get("source") != filename
+        ]
+    request.app.state.audit.log_event(
+        user_id=request.state.user.id,
+        action="knowledge_delete", target=filename,
+    )
+    return JSONResponse({"detail": "deleted"})

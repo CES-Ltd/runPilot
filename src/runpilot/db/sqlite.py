@@ -92,6 +92,31 @@ CREATE TABLE IF NOT EXISTS connectors (
     updated_at TEXT NOT NULL
 );
 
+-- Plant log: technician forum + ticket capture (low-friction work records)
+CREATE TABLE IF NOT EXISTS plant_log (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    body TEXT NOT NULL DEFAULT '',
+    asset_id TEXT,
+    category TEXT NOT NULL DEFAULT 'note',   -- issue|fix|note|question
+    status TEXT NOT NULL DEFAULT 'open',      -- open|resolved
+    tags TEXT NOT NULL DEFAULT '[]',
+    author TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_plant_log_asset ON plant_log(asset_id);
+CREATE INDEX IF NOT EXISTS idx_plant_log_status ON plant_log(status);
+
+CREATE TABLE IF NOT EXISTS plant_log_comments (
+    id TEXT PRIMARY KEY,
+    entry_id TEXT NOT NULL REFERENCES plant_log(id) ON DELETE CASCADE,
+    author TEXT NOT NULL,
+    body TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_plant_log_comments ON plant_log_comments(entry_id);
+
 CREATE TABLE IF NOT EXISTS llm_providers (
     id TEXT PRIMARY KEY,
     config TEXT NOT NULL,      -- LLMProviderEndpoint JSON incl. api_key
@@ -444,6 +469,133 @@ class AssetDB:
             (key, value),
         )
         self.conn.commit()
+
+    # ── Plant log: technician forum + tickets ────────────────────────
+
+    @staticmethod
+    def _row_to_entry(row: Any, comment_count: int = 0) -> dict[str, Any]:
+        d = dict(row)
+        d["tags"] = json.loads(d.get("tags") or "[]")
+        d["comment_count"] = comment_count
+        return d
+
+    def list_log_entries(
+        self,
+        asset_id: str | None = None,
+        status: str | None = None,
+        category: str | None = None,
+        query: str | None = None,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        clauses, params = [], []
+        if asset_id:
+            clauses.append("e.asset_id = ?")
+            params.append(asset_id)
+        if status:
+            clauses.append("e.status = ?")
+            params.append(status)
+        if category:
+            clauses.append("e.category = ?")
+            params.append(category)
+        if query:
+            clauses.append("(e.title LIKE ? OR e.body LIKE ?)")
+            params += [f"%{query}%", f"%{query}%"]
+        where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+        params.append(limit)
+        rows = self.conn.execute(
+            "SELECT e.*, "  # noqa: S608 — clauses are static, values bound
+            "(SELECT COUNT(*) FROM plant_log_comments c "
+            " WHERE c.entry_id = e.id) AS comment_count "
+            f"FROM plant_log e{where} ORDER BY e.updated_at DESC LIMIT ?",
+            params,
+        ).fetchall()
+        return [
+            self._row_to_entry(r, r["comment_count"]) for r in rows
+        ]
+
+    def get_log_entry(self, entry_id: str) -> dict[str, Any] | None:
+        row = self.conn.execute(
+            "SELECT * FROM plant_log WHERE id = ?", (entry_id,)
+        ).fetchone()
+        if not row:
+            return None
+        entry = self._row_to_entry(row)
+        comments = self.conn.execute(
+            "SELECT * FROM plant_log_comments WHERE entry_id = ? "
+            "ORDER BY created_at", (entry_id,)
+        ).fetchall()
+        entry["comments"] = [dict(c) for c in comments]
+        return entry
+
+    def create_log_entry(self, entry: dict[str, Any]) -> str:
+        import uuid
+        from datetime import datetime, timezone
+
+        eid = entry.get("id") or f"log-{uuid.uuid4().hex[:10]}"
+        now = datetime.now(timezone.utc).isoformat()
+        self.conn.execute(
+            "INSERT INTO plant_log (id, title, body, asset_id, category, "
+            "status, tags, author, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (eid, entry["title"], entry.get("body", ""), entry.get("asset_id"),
+             entry.get("category", "note"), entry.get("status", "open"),
+             json.dumps(entry.get("tags", [])), entry["author"], now, now),
+        )
+        self.conn.commit()
+        return eid
+
+    def update_log_entry(self, entry_id: str, fields: dict[str, Any]) -> bool:
+        from datetime import datetime, timezone
+
+        allowed = {"title", "body", "asset_id", "category", "status", "tags"}
+        sets, params = [], []
+        for k, v in fields.items():
+            if k not in allowed:
+                continue
+            sets.append(f"{k} = ?")
+            params.append(json.dumps(v) if k == "tags" else v)
+        if not sets:
+            return False
+        sets.append("updated_at = ?")
+        params.append(datetime.now(timezone.utc).isoformat())
+        params.append(entry_id)
+        cur = self.conn.execute(
+            f"UPDATE plant_log SET {', '.join(sets)} WHERE id = ?",  # noqa: S608
+            params,
+        )
+        self.conn.commit()
+        return cur.rowcount > 0
+
+    def delete_log_entry(self, entry_id: str) -> bool:
+        cur = self.conn.execute(
+            "DELETE FROM plant_log WHERE id = ?", (entry_id,)
+        )
+        self.conn.execute(
+            "DELETE FROM plant_log_comments WHERE entry_id = ?", (entry_id,)
+        )
+        self.conn.commit()
+        return cur.rowcount > 0
+
+    def add_log_comment(
+        self, entry_id: str, author: str, body: str
+    ) -> dict[str, Any]:
+        import uuid
+        from datetime import datetime, timezone
+
+        cid = f"c-{uuid.uuid4().hex[:10]}"
+        now = datetime.now(timezone.utc).isoformat()
+        self.conn.execute(
+            "INSERT INTO plant_log_comments (id, entry_id, author, body, "
+            "created_at) VALUES (?, ?, ?, ?, ?)",
+            (cid, entry_id, author, body, now),
+        )
+        # bump the entry so it resurfaces in the recent list
+        self.conn.execute(
+            "UPDATE plant_log SET updated_at = ? WHERE id = ?", (now, entry_id)
+        )
+        self.conn.commit()
+        return {"id": cid, "entry_id": entry_id, "author": author,
+                "body": body, "created_at": now}
 
     def list_code_modules(self) -> list[Any]:
         from runpilot.config.schema import CodeModule

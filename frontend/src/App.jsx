@@ -10,11 +10,13 @@ import Dashboard from './components/Dashboard.jsx';
 import Twin from './components/Twin.jsx';
 import Alarms from './components/Alarms.jsx';
 import Kiosk from './components/Kiosk.jsx';
+import Knowledge from './components/Knowledge.jsx';
 
 const NAV = [
   { key: 'dashboards', label: 'Dashboards' },
   { key: 'assets', label: 'Assets' },
   { key: 'alarms', label: 'Alarms' },
+  { key: 'knowledge', label: 'Knowledge' },
   { key: 'workflows', label: 'Workflows' },
   { key: 'devices', label: 'Devices' },
   { key: 'users', label: 'Users', adminOnly: true },
@@ -103,6 +105,7 @@ export default function App() {
       {view.name === 'alarms' && <Alarms readOnly={readOnly} />}
       {view.name === 'devices' && <Devices readOnly={readOnly} />}
       {view.name === 'users' && <Users />}
+      {view.name === 'knowledge' && <Knowledge />}
       {view.name === 'system' && <System />}
     </>
   );

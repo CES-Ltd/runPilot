@@ -627,3 +627,42 @@ table.tags input { width: 100%; font-size: 11px; padding: 3px 5px; }
 .ctx-item:hover { background: rgba(255,176,0,0.1); border-color: transparent; }
 .ctx-item.danger { color: var(--red); }
 .ctx-item.danger:hover { background: rgba(255,93,69,0.1); }
+
+/* ── Knowledge: tabs, plant log forum, manuals ── */
+.tabs { display: flex; gap: 2px; }
+.tab { background: none; border: none; color: var(--muted); padding: 6px 14px;
+  border-bottom: 2px solid transparent; font-size: 12px; }
+.tab.active { color: var(--accent); border-bottom-color: var(--accent); }
+.filters input { flex: 1; min-width: 160px; }
+
+.capture { display: flex; flex-direction: column; gap: 8px; }
+.capture-title { font-size: 15px; }
+.chip { font-family: var(--mono); font-size: 11px; padding: 6px 10px;
+  border: 1px solid var(--line-bright); border-radius: 14px; }
+.chip.on { background: rgba(255,176,0,0.14); border-color: var(--amber);
+  color: var(--amber); }
+
+.log-list { margin-top: 12px; display: flex; flex-direction: column; gap: 8px; }
+.log-card { display: flex; align-items: center; gap: 12px; padding: 12px 14px;
+  border: 1px solid var(--line); border-left-width: 3px; border-radius: 8px;
+  background: var(--panel); cursor: pointer; }
+.log-card:hover { border-color: var(--line-bright); }
+.log-card.resolved { opacity: 0.62; }
+.log-card .grow { flex: 1; }
+.log-cat { font-family: var(--mono); font-size: 9px; text-transform: uppercase;
+  letter-spacing: 0.08em; padding: 3px 7px; border-radius: 4px; flex: none; }
+.log-cat.issue { color: var(--red); background: rgba(255,93,69,0.12); }
+.log-cat.fix { color: var(--green); background: rgba(55,214,122,0.12); }
+.log-cat.note { color: var(--muted); background: rgba(255,255,255,0.05); }
+.log-cat.question { color: var(--blue); background: rgba(88,166,255,0.12); }
+.log-status { font-family: var(--mono); font-size: 9px; text-transform: uppercase;
+  letter-spacing: 0.08em; color: var(--muted); }
+.log-status.open { color: var(--amber); }
+.log-status.resolved { color: var(--green); }
+.log-card.issue { border-left-color: var(--red); }
+.log-card.fix { border-left-color: var(--green); }
+
+.log-modal { width: min(680px, 94vw); }
+.log-body { margin-top: 12px; }
+.comment { border-left: 2px solid var(--line-bright); padding: 4px 0 4px 12px;
+  margin: 8px 0; }

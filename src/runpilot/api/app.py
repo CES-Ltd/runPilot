@@ -21,6 +21,7 @@ from runpilot.api.routes import (
     devices,
     drafts,
     kpi,
+    plantlog,
     production,
     sensors,
     system,
@@ -133,6 +134,7 @@ def create_app(
     app.include_router(connectors_routes.router)
     app.include_router(users.router)
     app.include_router(system.router)
+    app.include_router(plantlog.router)
     app.include_router(dashboards.router)
     app.include_router(kpi.router)
     app.include_router(production.router)

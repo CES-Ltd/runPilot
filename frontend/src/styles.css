@@ -607,3 +607,23 @@ table.tags input { width: 100%; font-size: 11px; padding: 3px 5px; }
 .md-editor:focus { box-shadow: none; }
 .md-rendered { padding: 8px 10px; cursor: text; min-height: 32px; }
 .nb-add { gap: 8px; align-self: flex-start; }
+
+/* ── Canvas right-click context menu ── */
+.ctx-backdrop { position: fixed; inset: 0; z-index: 30; }
+.ctx-menu { position: fixed; z-index: 31; min-width: 200px;
+  background: var(--bg-panel); border: 1px solid var(--line-bright);
+  border-radius: 8px; padding: 4px; box-shadow: 0 12px 32px rgba(0,0,0,0.55);
+  display: flex; flex-direction: column; }
+.ctx-head { font-family: var(--mono); font-size: 9px; letter-spacing: 0.1em;
+  text-transform: uppercase; color: var(--text-dim); padding: 6px 8px;
+  border-bottom: 1px solid var(--line); margin-bottom: 4px; display: flex;
+  align-items: center; gap: 6px; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; }
+.ctx-head .k { width: 8px; height: 8px; flex: none; }
+.ctx-item { text-align: left; border: none; background: transparent;
+  color: var(--text); font-family: var(--mono); font-size: 12px;
+  letter-spacing: 0.02em; text-transform: none; padding: 8px 10px;
+  border-radius: 5px; }
+.ctx-item:hover { background: rgba(255,176,0,0.1); border-color: transparent; }
+.ctx-item.danger { color: var(--red); }
+.ctx-item.danger:hover { background: rgba(255,93,69,0.1); }

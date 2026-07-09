@@ -62,6 +62,7 @@ function EditorInner({ workflowId, draft, resume, readOnly, onBack }) {
   const [schemas, setSchemas] = useState([]);
   const [selected, setSelected] = useState(null);
   const [studioNode, setStudioNode] = useState(null);
+  const [menu, setMenu] = useState(null); // {node, x, y} right-click menu
   const [toast, setToast] = useState(null);
   const [savedAt, setSavedAt] = useState(null);
   const { screenToFlowPosition } = useReactFlow();
@@ -262,6 +263,77 @@ function EditorInner({ workflowId, draft, resume, readOnly, onBack }) {
     setEdges((es) => [...es, ...validateWiring(nodes, es)]);
   }
 
+  // ── canvas right-click context menu ──
+  function deleteNode(id) {
+    setNodes((ns) => ns.filter((n) => n.id !== id));
+    setEdges((es) => es.filter((e) => e.source !== id && e.target !== id));
+    if (selected === id) setSelected(null);
+    if (studioNode?.id === id) setStudioNode(null);
+  }
+
+  function disconnectNode(id) {
+    setEdges((es) => es.filter((e) => e.source !== id && e.target !== id));
+  }
+
+  function duplicateNode(node) {
+    const tid = fresh(node.data.ttype);
+    setNodes((ns) => [...ns, {
+      ...node,
+      id: nodeId('transform', tid),
+      position: { x: node.position.x + 48, y: node.position.y + 48 },
+      selected: false,
+      data: { ...node.data, tid, params: { ...node.data.params } },
+    }]);
+    showToast('Node duplicated.', true);
+  }
+
+  function editNode(node) {
+    setSelected(node.id);
+    if (node.type === 'transform' && node.data.ttype === 'python_code') {
+      setStudioNode(node);
+    }
+  }
+
+  function menuItems(node) {
+    const hasEdges = edges.some((e) => e.source === node.id || e.target === node.id);
+    const items = [];
+    if (node.type === 'transform') {
+      items.push({
+        label: node.data.ttype === 'python_code'
+          ? '⧉ Open Code Studio' : '✎ Edit parameters',
+        onClick: () => editNode(node),
+      });
+      items.push({ label: '⧉ Duplicate', onClick: () => duplicateNode(node) });
+    }
+    if (node.type === 'source') {
+      items.push({
+        label: '⧉ Copy tag id',
+        onClick: () => navigator.clipboard?.writeText(node.data.source),
+      });
+    }
+    if (node.type !== 'transform') {
+      items.push({ label: '✎ Select', onClick: () => setSelected(node.id) });
+    }
+    if (hasEdges) {
+      items.push({ label: '✂ Disconnect edges', onClick: () => disconnectNode(node.id) });
+    }
+    items.push({ label: '🗑 Delete', danger: true, onClick: () => deleteNode(node.id) });
+    return items;
+  }
+
+  function menuTitle(node) {
+    if (node.type === 'source') return node.data.source;
+    if (node.type === 'destination') return node.data.connector;
+    return node.data.tid;
+  }
+
+  const onNodeContextMenu = useCallback((event, node) => {
+    if (readOnly) return;
+    event.preventDefault();
+    setSelected(node.id);
+    setMenu({ node, x: event.clientX, y: event.clientY });
+  }, [readOnly]);
+
   const selectedNode = nodes.find((n) => n.id === selected) || null;
 
   return (
@@ -281,6 +353,10 @@ function EditorInner({ workflowId, draft, resume, readOnly, onBack }) {
             e.dataTransfer.dropEffect = 'move';
           }}
           onSelectionChange={({ nodes: sel }) => setSelected(sel[0]?.id ?? null)}
+          onNodeContextMenu={onNodeContextMenu}
+          onPaneClick={() => setMenu(null)}
+          onPaneContextMenu={(e) => { e.preventDefault(); setMenu(null); }}
+          onMoveStart={() => setMenu(null)}
           nodesDraggable={!readOnly}
           nodesConnectable={!readOnly}
           elementsSelectable
@@ -291,6 +367,31 @@ function EditorInner({ workflowId, draft, resume, readOnly, onBack }) {
           <Background gap={18} size={1} color="#20241f" />
           <Controls showInteractive={false} />
         </ReactFlow>
+        {menu && !readOnly && (
+          <>
+            <div className="ctx-backdrop"
+              onClick={() => setMenu(null)}
+              onContextMenu={(e) => { e.preventDefault(); setMenu(null); }} />
+            <div className="ctx-menu"
+              style={{
+                left: Math.min(menu.x, window.innerWidth - 220),
+                top: Math.min(menu.y, window.innerHeight - 220),
+              }}>
+              <div className="ctx-head">
+                <span className={`k ${menu.node.type === 'source' ? 'src'
+                  : menu.node.type === 'destination' ? 'dst' : 'tr'}`} />
+                {menu.node.type} · {menuTitle(menu.node)}
+              </div>
+              {menuItems(menu.node).map((it) => (
+                <button key={it.label}
+                  className={`ctx-item ${it.danger ? 'danger' : ''}`}
+                  onClick={() => { it.onClick(); setMenu(null); }}>
+                  {it.label}
+                </button>
+              ))}
+            </div>
+          </>
+        )}
         <StatusBar
           workflowId={meta.locked ? meta.id : null}
           sourceTags={nodes

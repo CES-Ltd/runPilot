@@ -25,6 +25,30 @@ CONNECTOR_REGISTRY: dict[ConnectorType, tuple[str, str, str, str]] = {
     ConnectorType.kinesis: (
         "runpilot.connectors.kinesis", "KinesisConnector", "kinesis", "boto3",
     ),
+    # AWS IoT Core = the MQTT connector + x509 (tls_cert/tls_key/tls_ca)
+    ConnectorType.azure_iot_hub: (
+        "runpilot.connectors.azure_iot_hub", "AzureIoTHubConnector",
+        "azure_iot", "aiomqtt",
+    ),
+    ConnectorType.gcp_pubsub: (
+        "runpilot.connectors.gcp_pubsub", "GCPPubSubConnector",
+        "pubsub", "google-cloud-pubsub",
+    ),
+    ConnectorType.s3: (
+        "runpilot.connectors.s3", "S3Connector", "s3", "boto3",
+    ),
+    ConnectorType.timescale: (
+        "runpilot.connectors.timescale", "TimescaleConnector",
+        "timescale", "asyncpg",
+    ),
+    ConnectorType.influxdb: (
+        "runpilot.connectors.influxdb", "InfluxDBConnector",
+        "influx", "influxdb-client",
+    ),
+    ConnectorType.sparkplug_b: (
+        "runpilot.connectors.sparkplug", "SparkplugConnector",
+        "sparkplug", "aiomqtt",
+    ),
 }
 
 

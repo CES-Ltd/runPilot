@@ -50,6 +50,11 @@ class ConnectorType(str, Enum):
     azure_eventhub = "azure_eventhub"
     kinesis = "kinesis"
     s3 = "s3"
+    azure_iot_hub = "azure_iot_hub"
+    gcp_pubsub = "gcp_pubsub"
+    timescale = "timescale"
+    influxdb = "influxdb"
+    sparkplug_b = "sparkplug_b"
 
 
 class LLMProvider(str, Enum):
@@ -130,6 +135,18 @@ class MQTTConnectorConfig(BaseModel):
     username: str | None = None
     password: SecretStr | None = None
     tls: bool = False
+    # mutual-TLS client certs — this is all AWS IoT Core needs:
+    # broker: <prefix>-ats.iot.<region>.amazonaws.com, port 8883,
+    # tls: true + the three paths below.
+    tls_cert: str | None = None
+    tls_key: str | None = None
+    tls_ca: str | None = None
+
+    @model_validator(mode="after")
+    def cert_pair_required(self) -> MQTTConnectorConfig:
+        if bool(self.tls_cert) != bool(self.tls_key):
+            raise ValueError("tls_cert and tls_key must both be set, or neither")
+        return self
 
 
 class HTTPConnectorConfig(BaseModel):
@@ -163,6 +180,55 @@ class KinesisConnectorConfig(BaseModel):
     # AWS credentials come from the standard boto3 chain (env/instance role)
 
 
+class AzureIoTHubConnectorConfig(BaseModel):
+    hostname: str  # <hub>.azure-devices.net
+    device_id: str
+    shared_access_key: SecretStr  # device SAS key
+    token_ttl_s: int = 3600
+
+
+class GCPPubSubConnectorConfig(BaseModel):
+    project: str
+    topic: str
+    # credentials via GOOGLE_APPLICATION_CREDENTIALS / workload identity
+    ordering_key_field: str | None = None
+
+
+class S3ConnectorConfig(BaseModel):
+    bucket: str
+    prefix: str = "runpilot/"
+    region: str = "us-east-1"
+    max_batch_rows: int = 5000  # rows per gzipped JSONL object
+    # endpoint_url covers MinIO / R2 / any S3-compatible store
+    endpoint_url: str | None = None
+
+
+class TimescaleConnectorConfig(BaseModel):
+    dsn: SecretStr  # postgres://user:pass@host:5432/db
+    table: str = "runpilot_readings"
+
+
+class InfluxDBConnectorConfig(BaseModel):
+    url: str = "http://localhost:8086"
+    org: str
+    bucket: str
+    token_env: str = Field(
+        default="INFLUXDB_TOKEN",
+        description="Env var NAME holding the API token — never the token",
+    )
+    measurement: str = "runpilot"
+
+
+class SparkplugConnectorConfig(BaseModel):
+    broker: str = "localhost"
+    port: int = 1883
+    group_id: str = "runpilot"
+    node_id: str = "edge-1"
+    username: str | None = None
+    password: SecretStr | None = None
+    tls: bool = False
+
+
 class ConnectorConfig(BaseModel):
     id: str
     type: ConnectorType
@@ -173,6 +239,12 @@ class ConnectorConfig(BaseModel):
     kafka: KafkaConnectorConfig | None = None
     eventhub: EventHubConnectorConfig | None = None
     kinesis: KinesisConnectorConfig | None = None
+    azure_iot: AzureIoTHubConnectorConfig | None = None
+    pubsub: GCPPubSubConnectorConfig | None = None
+    s3: S3ConnectorConfig | None = None
+    timescale: TimescaleConnectorConfig | None = None
+    influx: InfluxDBConnectorConfig | None = None
+    sparkplug: SparkplugConnectorConfig | None = None
 
     @model_validator(mode="after")
     def sub_config_matches_type(self) -> ConnectorConfig:
@@ -182,6 +254,12 @@ class ConnectorConfig(BaseModel):
             ConnectorType.kafka: ("kafka", self.kafka),
             ConnectorType.azure_eventhub: ("eventhub", self.eventhub),
             ConnectorType.kinesis: ("kinesis", self.kinesis),
+            ConnectorType.azure_iot_hub: ("azure_iot", self.azure_iot),
+            ConnectorType.gcp_pubsub: ("pubsub", self.pubsub),
+            ConnectorType.s3: ("s3", self.s3),
+            ConnectorType.timescale: ("timescale", self.timescale),
+            ConnectorType.influxdb: ("influx", self.influx),
+            ConnectorType.sparkplug_b: ("sparkplug", self.sparkplug),
         }
         if self.type in mapping and mapping[self.type][1] is None:
             raise ValueError(
@@ -209,6 +287,28 @@ class WorkflowConfig(BaseModel):
     transforms: list[WorkflowTransformConfig] = Field(default_factory=list)
     destinations: list[str] = Field(default_factory=list)
     error_policy: str = "skip_and_log"
+
+
+# ── Dashboard config ──────────────────────────────────────────────
+
+
+class DashboardTile(BaseModel):
+    id: str
+    type: Literal["value", "sparkline", "gauge", "alarm_list", "kpi_card"]
+    title: str = ""
+    tag: str | None = None        # "device_id.tag_name" for live/history tiles
+    asset_id: str | None = None   # kpi_card / alarm_list scope
+    kpi: str | None = None        # kpi_card metric name (e.g. "oee")
+    params: dict[str, Any] = Field(default_factory=dict)
+    layout: dict[str, int] = Field(
+        default_factory=lambda: {"x": 0, "y": 0, "w": 3, "h": 2}
+    )
+
+
+class DashboardConfig(BaseModel):
+    id: str
+    name: str
+    tiles: list[DashboardTile] = Field(default_factory=list)
 
 
 # ── AI config ─────────────────────────────────────────────────────
@@ -365,6 +465,34 @@ class SyncConfig(BaseModel):
     bandwidth_budget_bytes_hr: int = 2_097_152  # 2MB/hr
 
 
+# ── UNS + alarm-ops config ───────────────────────────────────────
+
+
+class UNSConfig(BaseModel):
+    """Unified-namespace publisher: republishes asset-bound readings to a
+    connector as enterprise/site/area/line/equipment/tag topics."""
+
+    enabled: bool = False
+    connector_id: str = ""
+    prefix: str = ""  # optional topic prefix, e.g. "acme/plant1"
+    flush_interval_s: float = 1.0
+
+
+class EscalationPolicy(BaseModel):
+    after_min: int = 15
+    severities: list[str] = Field(default_factory=lambda: ["high", "critical"])
+    bump_to: str = "critical"
+    notify_connector: str | None = None
+
+
+class AlarmsConfig(BaseModel):
+    auto_clear_batches: int = Field(
+        default=3, description="in-range batches before auto-clear (hysteresis)"
+    )
+    flood_rate_cap_per_min: int = 6
+    escalation: EscalationPolicy | None = None
+
+
 # ── Pipeline config ──────────────────────────────────────────────
 
 
@@ -392,10 +520,13 @@ class RunPilotConfig(BaseModel):
     devices: list[DeviceConfig] = Field(default_factory=list)
     connectors: list[ConnectorConfig] = Field(default_factory=list)
     workflows: list[WorkflowConfig] = Field(default_factory=list)
+    dashboards: list[DashboardConfig] = Field(default_factory=list)
     pipeline: PipelineConfig = Field(default_factory=PipelineConfig)
     ai: AIConfig = Field(default_factory=AIConfig)
     security: SecurityConfig = Field(default_factory=SecurityConfig)
     sync: SyncConfig = Field(default_factory=SyncConfig)
+    uns: UNSConfig = Field(default_factory=lambda: UNSConfig())
+    alarms: AlarmsConfig = Field(default_factory=lambda: AlarmsConfig())
     logging: LoggingConfig = Field(default_factory=LoggingConfig)
 
     @field_validator("devices")
@@ -423,6 +554,17 @@ class RunPilotConfig(BaseModel):
         dupes = [i for i in ids if ids.count(i) > 1]
         if dupes:
             raise ValueError(f"Duplicate workflow ids: {set(dupes)}")
+        return v
+
+    @field_validator("dashboards")
+    @classmethod
+    def unique_dashboard_ids(
+        cls, v: list[DashboardConfig]
+    ) -> list[DashboardConfig]:
+        ids = [d.id for d in v]
+        dupes = [i for i in ids if ids.count(i) > 1]
+        if dupes:
+            raise ValueError(f"Duplicate dashboard ids: {set(dupes)}")
         return v
 
 

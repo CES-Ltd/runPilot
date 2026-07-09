@@ -6,8 +6,10 @@ import Editor from './components/Editor.jsx';
 import Devices from './components/Devices.jsx';
 import Users from './components/Users.jsx';
 import System from './components/System.jsx';
+import Dashboard from './components/Dashboard.jsx';
 
 const NAV = [
+  { key: 'dashboards', label: 'Dashboards' },
   { key: 'workflows', label: 'Workflows' },
   { key: 'devices', label: 'Devices' },
   { key: 'users', label: 'Users', adminOnly: true },
@@ -16,8 +18,8 @@ const NAV = [
 
 export default function App() {
   const [session, setSessionState] = useState(getSession());
-  // view: {name:'workflows'|'devices'|'users'|'system'} | {name:'editor', id}
-  const [view, setView] = useState({ name: 'workflows' });
+  // view: {name:<nav key>} | {name:'editor', id}
+  const [view, setView] = useState({ name: 'dashboards' });
 
   if (!session) return <Login onLogin={setSessionState} />;
   const readOnly = session.role === 'viewer';
@@ -78,6 +80,7 @@ export default function App() {
           onBack={() => setView({ name: 'workflows' })}
         />
       )}
+      {view.name === 'dashboards' && <Dashboard readOnly={readOnly} />}
       {view.name === 'devices' && <Devices readOnly={readOnly} />}
       {view.name === 'users' && <Users />}
       {view.name === 'system' && <System />}

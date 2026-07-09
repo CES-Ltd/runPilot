@@ -178,6 +178,51 @@ connectors:
   #     stream_name: factory-telemetry
   #     region: eu-central-1
   #     partition_key_field: tag_id
+  #
+  # - id: aws-iot                  # AWS IoT Core = MQTT + x509 client certs
+  #   type: mqtt
+  #   enabled: false
+  #   mqtt:
+  #     broker: xxxx-ats.iot.eu-central-1.amazonaws.com
+  #     port: 8883
+  #     tls: true
+  #     tls_cert: /certs/device.pem.crt
+  #     tls_key: /certs/private.pem.key
+  #     tls_ca: /certs/AmazonRootCA1.pem
+  #     topic_template: "factory/{device_id}/{tag_name}"
+  #
+  # - id: azure-iot                # Azure IoT Hub device (SAS auth)
+  #   type: azure_iot_hub
+  #   enabled: false
+  #   azure_iot:
+  #     hostname: my-hub.azure-devices.net
+  #     device_id: edge-plant-1
+  #     shared_access_key: "${AZURE_IOT_DEVICE_KEY}"
+  #
+  # - id: gcp                      # Google Cloud Pub/Sub
+  #   type: gcp_pubsub             # creds via GOOGLE_APPLICATION_CREDENTIALS
+  #   enabled: false
+  #   pubsub: {project: my-project, topic: factory-telemetry}
+  #
+  # - id: s3-archive               # gzipped JSONL batches (S3/MinIO/R2)
+  #   type: s3
+  #   enabled: false
+  #   s3: {bucket: factory-archive, prefix: "plant1/", region: eu-central-1}
+  #
+  # - id: timescale                # TimescaleDB or plain PostgreSQL
+  #   type: timescale
+  #   enabled: false
+  #   timescale: {dsn: "${TIMESCALE_DSN}", table: runpilot_readings}
+  #
+  # - id: influx
+  #   type: influxdb               # token via INFLUXDB_TOKEN env var
+  #   enabled: false
+  #   influx: {url: "http://influx:8086", org: factory, bucket: telemetry}
+  #
+  # - id: sparkplug                # Sparkplug B edge node (NBIRTH/NDATA)
+  #   type: sparkplug_b
+  #   enabled: false
+  #   sparkplug: {broker: 192.168.1.100, group_id: plant1, node_id: edge-1}
 
 # Data processing workflows
 # sources are "{device_id}.{tag_name}"; transform types must exist in

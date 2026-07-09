@@ -63,14 +63,18 @@ async def _connect_bus(config: RunPilotConfig) -> NATSBus:
 
 
 def load_managed_config(config: RunPilotConfig, asset_db: AssetDB) -> None:
-    """Devices/connectors are browser-managed: seed the store from YAML
-    once, then the store is the source of truth (same rule as workflows)."""
+    """Devices/connectors/dashboards are browser-managed: seed the store
+    from YAML once, then the store is the source of truth (same rule as
+    workflows)."""
     if not asset_db.list_devices() and config.devices:
         for d in config.devices:
             asset_db.save_device(d)
     if not asset_db.list_connectors() and config.connectors:
         for c in config.connectors:
             asset_db.save_connector(c)
+    if not asset_db.list_dashboards() and config.dashboards:
+        for d in config.dashboards:
+            asset_db.save_dashboard(d)
     config.devices = asset_db.list_devices()
     config.connectors = asset_db.list_connectors()
 
@@ -116,6 +120,13 @@ async def run(
     for mgr in connectors.values():
         await mgr.start()
 
+    uns = None
+    if config.uns.enabled and config.uns.connector_id:
+        from runpilot.pipeline.uns import UNSPublisher
+
+        uns = UNSPublisher(bus, asset_db, connectors, config)
+        await uns.start()
+
     llm = None
     if config.ai.enabled:
         from runpilot.ai.llm.provider import LLMService
@@ -152,6 +163,7 @@ async def run(
         llm=llm,
         write_guard=write_guard,
         recorder=recorder,
+        uns=uns,
     )
     advisor = None
     if config.ai.enabled and config.ai.agent.proactive_advisories and app.state.llm:
@@ -187,6 +199,8 @@ async def run(
             await advisor.stop()
         await manager.stop()
         await runner.stop()
+        if uns:
+            await uns.stop()
         await orchestrator.stop()
         await recorder.stop()
         for mgr in connectors.values():

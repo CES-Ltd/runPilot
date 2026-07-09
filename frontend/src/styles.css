@@ -14,6 +14,11 @@
   --green: #37d67a;
   --red: #ff5d45;
   --blue: #58a6ff;
+  /* aliases used by the management + dashboard views */
+  --accent: var(--amber);
+  --muted: var(--text-dim);
+  --fg: var(--text);
+  --panel: var(--bg-panel);
   --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas,
     "Liberation Mono", monospace;
   --sans: -apple-system, "Segoe UI", "Helvetica Neue", Arial, sans-serif;
@@ -340,3 +345,46 @@ table.tags input { width: 100%; font-size: 11px; padding: 3px 5px; }
 .device-form .field { display: flex; flex-direction: column; gap: 3px; }
 .csv { margin-top: 12px; } .csv textarea { width: 100%; font-family: monospace;
   font-size: 11px; margin: 6px 0; }
+
+/* dashboards (phase 6) */
+.page-wide { max-width: 1400px; }
+.dash-grid {
+  display: grid;
+  grid-template-columns: repeat(12, 1fr);
+  gap: 10px;
+  margin-top: 14px;
+  grid-auto-rows: 72px;
+}
+.tile {
+  border: 1px solid var(--line); border-radius: 8px; background: var(--panel);
+  display: flex; flex-direction: column; overflow: hidden; min-width: 0;
+}
+.tile-head {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 5px 9px 0;
+}
+.tile-tools button {
+  background: none; border: 1px solid var(--line); color: var(--muted);
+  border-radius: 4px; font-size: 10px; padding: 1px 4px; margin-left: 2px;
+  cursor: pointer;
+}
+.tile-body { flex: 1; display: flex; flex-direction: column;
+  align-items: center; justify-content: center; padding: 4px 10px 8px;
+  min-height: 0; }
+.value-tile b { font-size: 26px; }
+.gauge-tile svg { height: 100%; max-height: 130px; }
+.gauge-val { font-size: 16px; fill: var(--fg); font-weight: 700; }
+.gauge-unit { font-size: 7px; fill: var(--muted); }
+.spark-tile { width: 100%; }
+.spark-tile svg { width: 100%; height: 70%; }
+.spark-range { align-self: flex-end; }
+.alarm-tile { width: 100%; align-items: stretch; justify-content: flex-start;
+  gap: 3px; overflow-y: auto; }
+.alarm-row { display: flex; gap: 8px; border-bottom: 1px solid var(--line);
+  padding: 2px 0; align-items: baseline; }
+.alarm-row .sev { text-transform: uppercase; min-width: 52px; }
+.alarm-row.sev-critical .sev, .alarm-row.sev-high .sev { color: #ff6b6b; }
+.alarm-row.sev-medium .sev { color: var(--accent); }
+.alarm-row .msg { overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; flex: 1; }
+.add-tile { margin-top: 10px; }

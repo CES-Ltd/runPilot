@@ -271,6 +271,41 @@ workflows:
     destinations: []
     error_policy: skip_and_log
 
+# seeds the dashboard store on first boot (store wins after)
+dashboards:
+  - id: line-overview
+    name: "Line Overview"
+    tiles:
+      - {id: t-speed, type: value, title: "Line speed",
+         tag: "line-plc.line_speed", layout: {x: 0, y: 0, w: 3, h: 2}}
+      - {id: t-temp, type: gauge, title: "Filler motor temp",
+         tag: "filler.filler_motor_temp",
+         params: {lo: 40, hi: 110, warn: 85}, layout: {x: 3, y: 0, w: 3, h: 3}}
+      - {id: t-alarms, type: alarm_list, title: "Active alarms",
+         layout: {x: 6, y: 0, w: 6, h: 3}}
+      - {id: t-vib, type: sparkline, title: "Capper vibration (1h)",
+         tag: "capper.capper_vibration", layout: {x: 0, y: 2, w: 3, h: 2}}
+      - {id: t-fill, type: sparkline, title: "Fill volume (1h)",
+         tag: "filler.fill_volume", layout: {x: 3, y: 3, w: 3, h: 2}}
+      - {id: t-accum, type: value, title: "Accumulation",
+         tag: "line-plc.accumulation_pct", layout: {x: 0, y: 4, w: 3, h: 2}}
+  - id: plant-kpis
+    name: "Plant KPIs"
+    tiles:
+      - {id: k-oee, type: kpi_card, title: "OEE — Line 1",
+         asset_id: line-1, kpi: oee, layout: {x: 0, y: 0, w: 3, h: 2}}
+      - {id: k-avail, type: kpi_card, title: "Availability",
+         asset_id: line-1, kpi: oee_availability, layout: {x: 3, y: 0, w: 3, h: 2}}
+      - {id: k-energy, type: kpi_card, title: "Energy (1h)",
+         asset_id: utilities-elec, kpi: energy_kwh_1h,
+         layout: {x: 6, y: 0, w: 3, h: 2}}
+      - {id: k-health, type: kpi_card, title: "Capper health",
+         asset_id: capper, kpi: health_score, layout: {x: 9, y: 0, w: 3, h: 2}}
+      - {id: k-power, type: sparkline, title: "Incomer current (1h)",
+         tag: "utilities-elec.incomer_current", layout: {x: 0, y: 2, w: 6, h: 2}}
+      - {id: k-alarms, type: alarm_list, title: "Active alarms",
+         layout: {x: 6, y: 2, w: 6, h: 2}}
+
 pipeline:
   nats_url: nats://127.0.0.1:4222
   batch_window_s: 1.0

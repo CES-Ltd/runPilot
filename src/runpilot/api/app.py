@@ -16,6 +16,7 @@ from runpilot.api.routes import (
     alarms,
     assets,
     auth,
+    dashboards,
     devices,
     sensors,
     system,
@@ -48,6 +49,8 @@ def create_app(
     llm: Any = None,
     write_guard: Any = None,
     recorder: Any = None,
+    uns: Any = None,
+    kpi: Any = None,
 ) -> FastAPI:
     app = FastAPI(title="RunPilot", version="0.1.0")
 
@@ -61,6 +64,8 @@ def create_app(
     app.state.driver_manager = driver_manager
     app.state.runner = runner
     app.state.recorder = recorder
+    app.state.uns = uns
+    app.state.kpi = kpi
 
     # AI services — all imports are light; litellm/torch load lazily on use
     app.state.llm = None
@@ -122,6 +127,7 @@ def create_app(
     app.include_router(connectors_routes.router)
     app.include_router(users.router)
     app.include_router(system.router)
+    app.include_router(dashboards.router)
     app.include_router(ai.router)
 
     @app.get("/health")

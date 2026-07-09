@@ -160,8 +160,10 @@ def test_connector_crud_and_types(plat):
     client, asset_db, *_ = plat
     h = _auth(client)
     types = client.get("/api/connectors/types", headers=h).json()["types"]
-    assert set(types) == {
+    assert set(types) >= {
         "mqtt", "http_webhook", "kafka", "azure_eventhub", "kinesis",
+        "azure_iot_hub", "gcp_pubsub", "s3", "timescale", "influxdb",
+        "sparkplug_b",
     }
     new_c = {
         "id": "kafka-out", "type": "kafka", "enabled": False,

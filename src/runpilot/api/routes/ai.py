@@ -412,6 +412,117 @@ async def suggest_tags(request: Request) -> JSONResponse:
     return JSONResponse({"tags": tags})
 
 
+_CONTEXTUALIZE_SYSTEM = """You organize industrial tags into an ISA-95 asset
+model for a Unified Namespace.
+
+Given the plant's tags and any existing assets, return ONLY JSON:
+{{"assets": [{{"id": "<kebab-id>", "parent_id": "<id or null>",
+  "asset_type": "plant|area|line|station|equipment|sensor", "name": "..."}}],
+ "bindings": [{{"asset_id": "...", "device_id": "...", "tag_name": "...",
+  "tag_class": "<one of: {classes}>"}}]}}
+
+Rules: one plant root; group equipment under areas/lines sensibly; bind
+EVERY tag to its most specific asset; reuse existing asset ids when they
+fit; pick the most accurate tag_class (counters are good_count/reject_count,
+kW loads are power_kw, kWh totals are energy_kwh, run/stop booleans are
+run_state, quality checks like fill volume are quality_measurement)."""
+
+
+@router.post(
+    "/contextualize",
+    dependencies=[Depends(require_permission(Permission.modify_config))],
+)
+async def contextualize(request: Request) -> JSONResponse:
+    """Raw tag dump → proposed ISA-95 hierarchy + tag bindings. Body
+    {apply: false} (default) returns the proposal; {apply: true} saves."""
+    from runpilot.models.asset import Asset, TagBinding, TagClass
+
+    llm = getattr(request.app.state, "llm", None)
+    if llm is None:
+        return JSONResponse({"detail": "AI agent disabled"}, status_code=503)
+    body = await request.json()
+    apply = bool(body.get("apply", False))
+
+    asset_db = request.app.state.asset_db
+    existing = asset_db.list_all()
+    existing_ids = {a.id for a in existing}
+    system = _CONTEXTUALIZE_SYSTEM.format(
+        classes=", ".join(c.value for c in TagClass)
+    )
+    user = "PLANT TAGS:\n" + _generation_context(request)["tags"]
+    if existing:
+        user += "\n\nEXISTING ASSETS (reuse ids where sensible):\n" + "\n".join(
+            f"- {a.id} ({a.asset_type.value}) parent={a.parent_id}"
+            for a in existing
+        )
+    messages = [
+        {"role": "system", "content": system},
+        {"role": "user", "content": user},
+    ]
+    known_tags = {
+        (d.id, t.name)
+        for d in request.app.state.config.devices
+        for g in d.poll_groups
+        for t in g.tags
+    }
+
+    last_error = "unknown"
+    for _ in range(2):
+        result = await llm.chat(messages, max_tokens=3000)
+        if result.degraded:
+            return JSONResponse({"detail": "No LLM reachable"}, status_code=503)
+        try:
+            data = _extract_json(result.content)
+            assets = [Asset.model_validate(a) for a in data.get("assets", [])]
+            proposal_ids = existing_ids | {a.id for a in assets}
+            for a in assets:
+                if a.parent_id and a.parent_id not in proposal_ids:
+                    raise ValueError(f"asset {a.id} has unknown parent")
+            bindings = [
+                TagBinding.model_validate(b) for b in data.get("bindings", [])
+            ]
+            for b in bindings:
+                if (b.device_id, b.tag_name) not in known_tags:
+                    raise ValueError(
+                        f"binding references unknown tag "
+                        f"{b.device_id}.{b.tag_name}"
+                    )
+                if b.asset_id not in proposal_ids:
+                    raise ValueError(f"binding references unknown asset "
+                                     f"{b.asset_id}")
+            if apply:
+                for a in assets:
+                    asset_db.create_asset(a)
+                for b in bindings:
+                    asset_db.save_binding(b)
+                for name in ("kpi", "uns"):
+                    svc = getattr(request.app.state, name, None)
+                    if svc is not None:
+                        svc.reload_bindings()
+                request.app.state.audit.log_event(
+                    user_id=request.state.user.id,
+                    action="ai_contextualize_applied",
+                    target="assets",
+                    details={"assets": len(assets), "bindings": len(bindings)},
+                )
+            return JSONResponse({
+                "applied": apply,
+                "assets": [a.model_dump(mode="json") for a in assets],
+                "bindings": [b.model_dump(mode="json") for b in bindings],
+            })
+        except Exception as e:
+            last_error = str(e)
+            messages.append({"role": "assistant", "content": result.content})
+            messages.append({
+                "role": "user",
+                "content": f"That proposal is invalid: {last_error}. "
+                           "Return corrected JSON only.",
+            })
+    return JSONResponse(
+        {"detail": f"Could not contextualize: {last_error}"}, status_code=422
+    )
+
+
 @router.get(
     "/skills",
     dependencies=[Depends(require_permission(Permission.view_data))],

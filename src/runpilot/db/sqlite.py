@@ -91,6 +91,23 @@ CREATE TABLE IF NOT EXISTS connectors (
     config TEXT NOT NULL,      -- ConnectorConfig JSON (source of truth)
     updated_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS dashboards (
+    id TEXT PRIMARY KEY,
+    config TEXT NOT NULL,      -- DashboardConfig JSON (source of truth)
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS asset_tag_bindings (
+    asset_id  TEXT NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
+    device_id TEXT NOT NULL,
+    tag_name  TEXT NOT NULL,
+    tag_class TEXT NOT NULL DEFAULT 'other',
+    params    TEXT DEFAULT '{}',
+    PRIMARY KEY (device_id, tag_name)
+);
+
+CREATE INDEX IF NOT EXISTS idx_bindings_asset ON asset_tag_bindings(asset_id);
 """
 
 
@@ -283,6 +300,59 @@ class AssetDB:
 
     def delete_connector(self, connector_id: str) -> bool:
         return self._delete_config("connectors", connector_id)
+
+    def list_dashboards(self) -> list[Any]:
+        from runpilot.config.schema import DashboardConfig
+
+        return self._list_configs("dashboards", DashboardConfig)
+
+    def save_dashboard(self, cfg: Any) -> None:
+        self._save_config("dashboards", cfg)
+
+    def delete_dashboard(self, dashboard_id: str) -> bool:
+        return self._delete_config("dashboards", dashboard_id)
+
+    # ── Asset-tag bindings (UNS / KPI layer) ─────────────────────────
+
+    def list_bindings(self, asset_id: str | None = None) -> list[Any]:
+        from runpilot.models.asset import TagBinding
+
+        sql = "SELECT * FROM asset_tag_bindings"
+        params: tuple = ()
+        if asset_id:
+            sql += " WHERE asset_id = ?"
+            params = (asset_id,)
+        rows = self.conn.execute(sql, params).fetchall()
+        return [
+            TagBinding(
+                asset_id=r["asset_id"], device_id=r["device_id"],
+                tag_name=r["tag_name"], tag_class=r["tag_class"],
+                params=json.loads(r["params"] or "{}"),
+            )
+            for r in rows
+        ]
+
+    def save_binding(self, b: Any) -> None:
+        self.conn.execute(
+            "INSERT INTO asset_tag_bindings "
+            "(asset_id, device_id, tag_name, tag_class, params) "
+            "VALUES (?, ?, ?, ?, ?) "
+            "ON CONFLICT(device_id, tag_name) DO UPDATE SET "
+            "asset_id = excluded.asset_id, tag_class = excluded.tag_class, "
+            "params = excluded.params",
+            (b.asset_id, b.device_id, b.tag_name, b.tag_class.value,
+             json.dumps(b.params)),
+        )
+        self.conn.commit()
+
+    def delete_binding(self, device_id: str, tag_name: str) -> bool:
+        cur = self.conn.execute(
+            "DELETE FROM asset_tag_bindings WHERE device_id = ? "
+            "AND tag_name = ?",
+            (device_id, tag_name),
+        )
+        self.conn.commit()
+        return cur.rowcount > 0
 
     @staticmethod
     def _row_to_asset(row: Any) -> Asset:

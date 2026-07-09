@@ -48,24 +48,24 @@ async def _apply_connector(
 async def connector_types() -> JSONResponse:
     """Per-type config schema for the UI — straight from the pydantic
     sub-config models, no hand-written duplicates."""
-    from runpilot.config.schema import (
-        EventHubConnectorConfig,
-        HTTPConnectorConfig,
-        KafkaConnectorConfig,
-        KinesisConnectorConfig,
-        MQTTConnectorConfig,
-    )
+    from runpilot.config import schema as s
 
+    models = {
+        "mqtt": ("mqtt", s.MQTTConnectorConfig),
+        "http_webhook": ("http", s.HTTPConnectorConfig),
+        "kafka": ("kafka", s.KafkaConnectorConfig),
+        "azure_eventhub": ("eventhub", s.EventHubConnectorConfig),
+        "kinesis": ("kinesis", s.KinesisConnectorConfig),
+        "azure_iot_hub": ("azure_iot", s.AzureIoTHubConnectorConfig),
+        "gcp_pubsub": ("pubsub", s.GCPPubSubConnectorConfig),
+        "s3": ("s3", s.S3ConnectorConfig),
+        "timescale": ("timescale", s.TimescaleConnectorConfig),
+        "influxdb": ("influx", s.InfluxDBConnectorConfig),
+        "sparkplug_b": ("sparkplug", s.SparkplugConnectorConfig),
+    }
     types = {
-        "mqtt": {"key": "mqtt", "schema": MQTTConnectorConfig.model_json_schema()},
-        "http_webhook": {"key": "http",
-                         "schema": HTTPConnectorConfig.model_json_schema()},
-        "kafka": {"key": "kafka",
-                  "schema": KafkaConnectorConfig.model_json_schema()},
-        "azure_eventhub": {"key": "eventhub",
-                           "schema": EventHubConnectorConfig.model_json_schema()},
-        "kinesis": {"key": "kinesis",
-                    "schema": KinesisConnectorConfig.model_json_schema()},
+        name: {"key": key, "schema": model.model_json_schema()}
+        for name, (key, model) in models.items()
     }
     return JSONResponse({"types": types})
 

@@ -53,3 +53,30 @@ class Asset(BaseModel):
     @property
     def isa95_level(self) -> int:
         return ISA95_LEVEL[self.asset_type]
+
+
+class TagClass(str, Enum):
+    """Semantic role of a bound tag — what the KPI/UNS layers key off."""
+
+    run_state = "run_state"
+    good_count = "good_count"
+    reject_count = "reject_count"
+    energy_kwh = "energy_kwh"
+    power_kw = "power_kw"
+    quality_measurement = "quality_measurement"
+    temperature = "temperature"
+    vibration = "vibration"
+    speed = "speed"
+    pressure = "pressure"
+    level = "level"
+    other = "other"
+
+
+class TagBinding(BaseModel):
+    """Maps a device tag onto the asset model with a semantic class."""
+
+    asset_id: str
+    device_id: str
+    tag_name: str
+    tag_class: TagClass = TagClass.other
+    params: dict[str, Any] = Field(default_factory=dict)  # e.g. usl/lsl

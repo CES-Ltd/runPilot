@@ -57,8 +57,11 @@ function Output({ out }) {
   );
 }
 
-function Cell({ cell, index, running, out, onChange, onRun, onDelete, onMove }) {
-  const [aiOpen, setAiOpen] = useState(false);
+function Cell({
+  cell, index, running, out, onChange, onRun, onDelete, onMove,
+  onView, onFocus,
+}) {
+  const [aiOpen, setAiOpen] = useState(!cell.source.trim());
   const [instr, setInstr] = useState('');
   const [aiBusy, setAiBusy] = useState(false);
 
@@ -90,7 +93,7 @@ function Cell({ cell, index, running, out, onChange, onRun, onDelete, onMove }) 
         </button>
         <span className="nb-idx">[{index + 1}]</span>
       </div>
-      <div className="nb-body">
+      <div className="nb-body" onFocusCapture={() => onFocus(cell.id)}>
         <CodeMirror
           value={cell.source}
           theme="dark"
@@ -99,12 +102,15 @@ function Cell({ cell, index, running, out, onChange, onRun, onDelete, onMove }) 
           basicSetup={{ lineNumbers: true, foldGutter: false,
             highlightActiveLine: true }}
           onChange={onChange}
+          onCreateEditor={(view) => onView(cell.id, view)}
           onKeyDownCapture={(e) => {
             if (e.key === 'Enter' && e.shiftKey) { e.preventDefault(); onRun(); }
           }}
         />
         <div className="nb-cell-tools">
-          <button className="ghost" onClick={() => setAiOpen((o) => !o)}>✨ AI</button>
+          <button className="ghost" onClick={() => setAiOpen((o) => !o)}>
+            ✨ Assistant
+          </button>
           <button className="ghost" title="move up" onClick={() => onMove(-1)}>↑</button>
           <button className="ghost" title="move down" onClick={() => onMove(1)}>↓</button>
           <button className="ghost danger" title="delete cell" onClick={onDelete}>×</button>
@@ -125,6 +131,10 @@ function Cell({ cell, index, running, out, onChange, onRun, onDelete, onMove }) 
   );
 }
 
+const nbSlug = (s) =>
+  (s || 'scratch').toLowerCase().replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '').slice(0, 60) || 'scratch';
+
 export default function CodeStudio({ node, onUseInWorkflow, onClose }) {
   const [modules, setModules] = useState([]);
   const [moduleId, setModuleId] = useState(null);
@@ -135,13 +145,45 @@ export default function CodeStudio({ node, onUseInWorkflow, onClose }) {
   const [running, setRunning] = useState(null);
   const [busyAll, setBusyAll] = useState(false);
   const [note, setNote] = useState('');
+  const [dataPoints, setDataPoints] = useState([]);
+  const [dpMode, setDpMode] = useState('latest');
+  const [dpFilter, setDpFilter] = useState('');
+  const [checkpoint, setCheckpoint] = useState(null); // draft offered to restore
+  const [savedAt, setSavedAt] = useState(null);
   const session = useRef(`nb_${Date.now().toString(36)}_${Math.floor(seq += 1)}`);
+  const views = useRef({}); // cellId -> CodeMirror EditorView
+  const activeCell = useRef(null);
+  const ready = useRef(false);
+  const nbKey = useRef(
+    `nb-${nbSlug(node ? `node-${node.data.tid}` : 'scratch')}`,
+  );
 
   const loadModules = () =>
     api('/api/code').then((r) => setModules(r.modules)).catch(() => {});
 
+  const snippetFor = (tag) => {
+    if (dpMode === 'history') return `history("${tag}", 1)`;
+    if (dpMode === 'tag') return `"${tag}"`;
+    return `latest("${tag}")`;
+  };
+
+  const insertRef = (tag) => {
+    const view = views.current[activeCell.current]
+      || views.current[cells[0]?.id];
+    if (!view) { setNote('click into a cell first'); return; }
+    view.dispatch(view.state.replaceSelection(snippetFor(tag)));
+    view.focus();
+  };
+
   useEffect(() => {
     loadModules();
+    api('/api/palette')
+      .then((p) => setDataPoints(
+        (p.devices || []).flatMap((d) => d.tags.map((t) => ({
+          tag: t.name, device: d.id, unit: t.unit, type: t.data_type,
+        }))),
+      ))
+      .catch(() => {});
     if (node) {
       setName(node.data.params?.module || node.data.tid || 'node code');
       setCells([
@@ -150,10 +192,33 @@ export default function CodeStudio({ node, onUseInWorkflow, onClose }) {
           source: 'out = transform([dict(r) for r in sample], {})\nout' },
       ]);
     } else {
-      setCells([{ id: cellId(), source: '# scratch notebook — `sample` and '
-        + '`history(tag, hours)` are available\n' }]);
+      setCells([{ id: cellId(), source: '# scratch notebook — `sample`, '
+        + '`latest(tag)`, `history(tag, hours)`, `tags()` are available\n' }]);
     }
+    // offer to restore an auto-saved checkpoint if one exists
+    api(`/api/drafts/${nbKey.current}`)
+      .then((d) => { if (d?.data?.cells?.length) setCheckpoint(d); })
+      .catch(() => {});
+    ready.current = true;
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // auto-save checkpoint (debounced) so an accidental close keeps the cells
+  useEffect(() => {
+    if (!ready.current || cells.length === 0) return undefined;
+    const t = setTimeout(async () => {
+      try {
+        const r = await api(`/api/drafts/${nbKey.current}`, {
+          method: 'PUT',
+          body: { kind: 'notebook', name: name || 'notebook',
+                  data: { cells, moduleId } },
+        });
+        setSavedAt(r.updated_at);
+      } catch { /* transient */ }
+    }, 1500);
+    return () => clearTimeout(t);
+  }, [cells, name]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const trackView = (id, view) => { views.current[id] = view; };
 
   const setSource = (id, src) =>
     setCells((cs) => cs.map((c) => (c.id === id ? { ...c, source: src } : c)));
@@ -227,10 +292,21 @@ export default function CodeStudio({ node, onUseInWorkflow, onClose }) {
       });
       setModuleId(id);
       await loadModules();
+      // persisted — drop the auto-save checkpoint
+      await api(`/api/drafts/${nbKey.current}`, { method: 'DELETE' })
+        .catch(() => {});
       setNote(`saved to repository as “${name}”`);
     } catch (e) {
       setNote(`✗ ${e.detail || e.message}`);
     }
+  };
+
+  const restoreCheckpoint = () => {
+    setCells(checkpoint.data.cells.map(
+      (c) => ({ id: c.id || cellId(), source: c.source }),
+    ));
+    setNote('restored your last checkpoint');
+    setCheckpoint(null);
   };
 
   const del = async (id, e) => {
@@ -250,6 +326,8 @@ export default function CodeStudio({ node, onUseInWorkflow, onClose }) {
           <input className="studio-name" placeholder="module name"
             value={name} onChange={(e) => setName(e.target.value)} />
           <span className="spacer" />
+          {savedAt && <span className="micro ok">✓ saved
+            {' '}{new Date(savedAt).toLocaleTimeString()}</span>}
           {note && <span className="micro ok">{note}</span>}
           <button className="ghost" onClick={() => runAll(false)} disabled={busyAll}>
             ▶▶ Run all
@@ -290,6 +368,51 @@ export default function CodeStudio({ node, onUseInWorkflow, onClose }) {
             )}
           </div>
           <div className="studio-notebook">
+            <div className="nb-datapoints">
+              <div className="row">
+                <span className="micro">data points — drag into a cell or click to insert</span>
+                <span className="spacer" />
+                <select value={dpMode} onChange={(e) => setDpMode(e.target.value)}
+                  style={{ width: 130 }}>
+                  <option value="latest">latest(tag)</option>
+                  <option value="history">history(tag,1)</option>
+                  <option value="tag">"tag"</option>
+                </select>
+                <input placeholder="filter…" value={dpFilter}
+                  onChange={(e) => setDpFilter(e.target.value)}
+                  style={{ width: 120 }} />
+              </div>
+              <div className="dp-chips">
+                {dataPoints
+                  .filter((d) => !dpFilter
+                    || d.tag.toLowerCase().includes(dpFilter.toLowerCase()))
+                  .slice(0, 60)
+                  .map((d) => (
+                    <span key={`${d.device}.${d.tag}`} className="dp-chip"
+                      draggable
+                      title={`${d.device} · ${d.type}${d.unit ? ` · ${d.unit}` : ''}`}
+                      onDragStart={(e) => {
+                        e.dataTransfer.setData('text/plain', snippetFor(d.tag));
+                        e.dataTransfer.effectAllowed = 'copy';
+                      }}
+                      onClick={() => insertRef(d.tag)}>
+                      {d.tag}
+                    </span>
+                  ))}
+                {dataPoints.length === 0 && (
+                  <span className="micro">no configured tags</span>
+                )}
+              </div>
+            </div>
+            {checkpoint && (
+              <div className="nb-checkpoint">
+                <span className="micro">a newer auto-saved checkpoint exists
+                  ({new Date(checkpoint.updated_at).toLocaleString()})</span>
+                <span className="spacer" />
+                <button className="ghost" onClick={restoreCheckpoint}>Restore</button>
+                <button className="ghost" onClick={() => setCheckpoint(null)}>Dismiss</button>
+              </div>
+            )}
             {node && (
               <div className="nb-hint micro">
                 cell 1 is the workflow transform · edit &amp; run against
@@ -302,7 +425,9 @@ export default function CodeStudio({ node, onUseInWorkflow, onClose }) {
                 onChange={(src) => setSource(c.id, src)}
                 onRun={() => runCell(c)}
                 onDelete={() => deleteCell(c.id)}
-                onMove={(d) => moveCell(c.id, d)} />
+                onMove={(d) => moveCell(c.id, d)}
+                onView={trackView}
+                onFocus={(id) => { activeCell.current = id; }} />
             ))}
             <button className="ghost nb-add" onClick={addCell}>+ Cell</button>
           </div>

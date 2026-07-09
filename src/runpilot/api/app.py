@@ -19,6 +19,7 @@ from runpilot.api.routes import (
     code,
     dashboards,
     devices,
+    drafts,
     kpi,
     production,
     sensors,
@@ -136,6 +137,7 @@ def create_app(
     app.include_router(kpi.router)
     app.include_router(production.router)
     app.include_router(code.router)
+    app.include_router(drafts.router)
     app.include_router(ai.router)
 
     @app.get("/health")

@@ -126,8 +126,11 @@ async def run(request: Request) -> JSONResponse:
     source = str(body.get("source", ""))
 
     ts_db = request.app.state.ts_db
+    live = getattr(request.app.state, "live", None)
+    config = request.app.state.config
 
     def _history(tag_id: str, hours: float = 1.0) -> list[dict]:
+        """Recent readings for a tag from the historian (list of dicts)."""
         end = datetime.now(timezone.utc)
         rows = ts_db.query_range(tag_id, end - timedelta(hours=hours), end)
         for r in rows:
@@ -136,8 +139,25 @@ async def run(request: Request) -> JSONResponse:
                     r[k] = v.isoformat()
         return rows
 
+    def _latest(tag_id: str) -> dict | None:
+        """Last live value for a tag (from the SSE feed cache), or None."""
+        cache = getattr(live, "last", None) or {}
+        r = cache.get(tag_id)
+        if r is None:
+            return None
+        return {"tag_id": r.tag_id, "device_id": r.device_id,
+                "value": r.value, "unit": r.unit,
+                "quality": getattr(r.quality, "value", str(r.quality)),
+                "timestamp": r.timestamp_utc.isoformat()}
+
+    def _tags() -> list[str]:
+        """Every configured tag id (for data-point references)."""
+        return sorted({t.name for d in config.devices
+                       for g in d.poll_groups for t in g.tags})
+
     def seed() -> dict:
-        return {"sample": [dict(r) for r in _SAMPLE], "history": _history}
+        return {"sample": [dict(r) for r in _SAMPLE],
+                "history": _history, "latest": _latest, "tags": _tags}
 
     sess = sessions.get(session_id, seed, reset=bool(body.get("reset")))
     async with sess["lock"]:

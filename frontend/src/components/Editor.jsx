@@ -35,7 +35,20 @@ const CodeStudio = lazy(() => import('./CodeStudio.jsx'));
 let counter = 0;
 const fresh = (prefix) => `${prefix}_${++counter}`;
 
-function EditorInner({ workflowId, draft, readOnly, onBack }) {
+const slug = (s) =>
+  (s || '').toLowerCase().trim().replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '').slice(0, 48) || 'workflow';
+
+// A readable label for a draft/workflow when the user hasn't named it.
+function autoName(nodes, meta) {
+  if (meta.name?.trim()) return meta.name.trim();
+  const src = nodes.find((n) => n.type === 'source');
+  const base = src ? src.data.source.split('.').slice(1).join('.') : null;
+  const tCount = nodes.filter((n) => n.type === 'transform').length;
+  return base ? `${base}${tCount ? ` +${tCount}` : ''}` : 'Untitled workflow';
+}
+
+function EditorInner({ workflowId, draft, resume, readOnly, onBack }) {
   const [nodes, setNodes] = useState([]);
   const [edges, setEdges] = useState([]);
   const [meta, setMeta] = useState({
@@ -50,8 +63,14 @@ function EditorInner({ workflowId, draft, readOnly, onBack }) {
   const [selected, setSelected] = useState(null);
   const [studioNode, setStudioNode] = useState(null);
   const [toast, setToast] = useState(null);
+  const [savedAt, setSavedAt] = useState(null);
   const { screenToFlowPosition } = useReactFlow();
   const wrapper = useRef(null);
+  // stable auto-save key for this editing session
+  const draftKey = useRef(
+    resume?.key || (workflowId ? `wf-${workflowId}` : `wf-new-${Date.now()}`),
+  );
+  const loaded = useRef(false); // don't auto-save until initial load settles
 
   useEffect(() => {
     (async () => {
@@ -61,7 +80,17 @@ function EditorInner({ workflowId, draft, readOnly, onBack }) {
       ]);
       setPalette(pal);
       setSchemas(tf.transforms);
-      if (workflowId) {
+      if (resume?.data) {
+        // resume an auto-saved checkpoint — exact canvas state; guard old/
+        // malformed drafts (React Flow needs a position on every node)
+        const d = resume.data;
+        setNodes((d.nodes || []).map((n) => ({
+          ...n, position: n.position || { x: 0, y: 0 },
+        })));
+        setEdges(d.edges || []);
+        if (d.meta) setMeta(d.meta);
+        showToast('Resumed from your last saved draft.', true);
+      } else if (workflowId) {
         const wf = await api(`/api/workflows/${workflowId}`);
         const graph = configToGraph(wf.config, wf.ui);
         setNodes(graph.nodes);
@@ -86,8 +115,26 @@ function EditorInner({ workflowId, draft, readOnly, onBack }) {
           locked: false,
         });
       }
+      loaded.current = true;
     })().catch((e) => showToast(String(e.message)));
   }, [workflowId]);
+
+  // Auto-save the canvas as a draft (debounced) so accidental closes keep a
+  // checkpoint. Stores the exact node/edge/meta state — no validation.
+  useEffect(() => {
+    if (readOnly || !loaded.current || nodes.length === 0) return undefined;
+    const t = setTimeout(async () => {
+      try {
+        const r = await api(`/api/drafts/${draftKey.current}`, {
+          method: 'PUT',
+          body: { kind: 'workflow', name: autoName(nodes, meta),
+                  data: { nodes, edges, meta } },
+        });
+        setSavedAt(r.updated_at);
+      } catch { /* transient — will retry on next change */ }
+    }, 1500);
+    return () => clearTimeout(t);
+  }, [nodes, edges, meta, readOnly]);
 
   function showToast(msg, ok = false) {
     setToast({ msg, ok });
@@ -182,10 +229,10 @@ function EditorInner({ workflowId, draft, readOnly, onBack }) {
   }
 
   async function deploy() {
-    if (!meta.id || !meta.name) {
-      showToast('Set a workflow id and name in the right panel first.');
-      return;
-    }
+    // auto-fill id/name from the graph if the user left them blank
+    const name = meta.name?.trim() || autoName(nodes, meta);
+    const id = meta.id?.trim() || slug(name);
+    const m = { ...meta, id, name };
     const missing = validateWiring(nodes, edges);
     if (missing.length) {
       showToast(
@@ -195,13 +242,16 @@ function EditorInner({ workflowId, draft, readOnly, onBack }) {
       );
       return;
     }
-    const { config, ui } = graphToConfig(nodes, edges, meta);
+    const { config, ui } = graphToConfig(nodes, edges, m);
     try {
       await api(`/api/workflows/${config.id}`, {
         method: 'PUT',
         body: { config, ui },
       });
-      setMeta((m) => ({ ...m, locked: true }));
+      // deployed cleanly — drop the auto-save draft
+      await api(`/api/drafts/${draftKey.current}`, { method: 'DELETE' })
+        .catch(() => {});
+      setMeta({ ...m, locked: true });
       showToast('Deployed.', true);
     } catch (e) {
       showToast(String(e.message));
@@ -248,6 +298,7 @@ function EditorInner({ workflowId, draft, readOnly, onBack }) {
             .map((n) => n.data.source.split('.').slice(1).join('.'))}
           onDeploy={readOnly ? null : deploy}
           onFixWiring={readOnly ? null : fixWiring}
+          savedAt={savedAt}
         />
         {toast && <div className={`toast ${toast.ok ? 'ok' : ''}`}>{toast.msg}</div>}
       </div>

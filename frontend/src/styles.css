@@ -555,3 +555,26 @@ table.tags input { width: 100%; font-size: 11px; padding: 3px 5px; }
   text-align: left; white-space: nowrap; }
 .nb-table th { background: rgba(255,176,0,0.08); color: var(--amber);
   font-family: var(--mono); font-size: 10px; text-transform: uppercase; letter-spacing: 0.04em; }
+
+/* ── Drafts / auto-save ── */
+.statusbar .saved { color: var(--green); }
+.drafts-section { margin-bottom: 18px; padding-bottom: 12px;
+  border-bottom: 1px dashed var(--line); }
+.wf-card.draft { border-left-color: var(--amber); background: rgba(255,176,0,0.04); }
+.draft-badge { font-family: var(--mono); font-size: 9px; letter-spacing: 0.12em;
+  color: var(--amber); border: 1px solid var(--amber-dim); border-radius: 3px;
+  padding: 2px 6px; flex: none; }
+
+/* ── Notebook data points + checkpoint ── */
+.nb-datapoints { border: 1px solid var(--line); border-radius: 8px;
+  padding: 10px 12px; background: var(--bg-raised); display: flex;
+  flex-direction: column; gap: 8px; }
+.dp-chips { display: flex; flex-wrap: wrap; gap: 6px; max-height: 92px; overflow-y: auto; }
+.dp-chip { font-family: var(--mono); font-size: 11px; color: var(--blue);
+  border: 1px solid var(--line-bright); border-radius: 5px; padding: 3px 9px;
+  cursor: grab; user-select: none; }
+.dp-chip:hover { border-color: var(--blue); background: rgba(88,166,255,0.08); }
+.dp-chip:active { cursor: grabbing; }
+.nb-checkpoint { display: flex; align-items: center; gap: 8px;
+  border: 1px solid var(--amber-dim); border-radius: 6px; padding: 8px 12px;
+  background: rgba(255,176,0,0.06); }

@@ -1,7 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { api } from '../api.js';
 
-export default function StatusBar({ workflowId, sourceTags, onDeploy, onFixWiring }) {
+export default function StatusBar({
+  workflowId, sourceTags, onDeploy, onFixWiring, savedAt,
+}) {
   const [status, setStatus] = useState({});
   const [lastReading, setLastReading] = useState(null);
   const esRef = useRef(null);
@@ -67,6 +69,11 @@ export default function StatusBar({ workflowId, sourceTags, onDeploy, onFixWirin
         alarms <b>{status.alarms_raised ?? '—'}</b>
       </span>
       {status.last_error && <span className="err">ERR {status.last_error}</span>}
+      {savedAt && (
+        <span className="saved">
+          ✓ draft saved {new Date(savedAt).toLocaleTimeString()}
+        </span>
+      )}
       {lastReading && (
         <span>
           live {lastReading.tag_id} = <b>{Number(lastReading.value).toFixed(2)}</b>

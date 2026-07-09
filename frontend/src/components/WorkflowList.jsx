@@ -3,6 +3,7 @@ import { api } from '../api.js';
 
 export default function WorkflowList({ onOpen, readOnly }) {
   const [workflows, setWorkflows] = useState(null);
+  const [drafts, setDrafts] = useState([]);
   const [error, setError] = useState(null);
   const [genOpen, setGenOpen] = useState(false);
   const [genPrompt, setGenPrompt] = useState('');
@@ -27,10 +28,30 @@ export default function WorkflowList({ onOpen, readOnly }) {
 
   async function load() {
     try {
-      setWorkflows(await api('/api/workflows'));
+      const [wf, dr] = await Promise.all([
+        api('/api/workflows'),
+        api('/api/drafts?kind=workflow').then((r) => r.drafts).catch(() => []),
+      ]);
+      setWorkflows(wf);
+      setDrafts(dr);
     } catch (e) {
       setError(String(e.message));
     }
+  }
+
+  async function resumeDraft(d) {
+    try {
+      const full = await api(`/api/drafts/${d.key}`);
+      onOpen(null, null, { key: d.key, data: full.data });
+    } catch (e) {
+      setError(String(e.message));
+    }
+  }
+
+  async function discardDraft(d) {
+    if (!window.confirm(`Discard draft "${d.name || d.key}"?`)) return;
+    await api(`/api/drafts/${d.key}`, { method: 'DELETE' });
+    load();
   }
 
   useEffect(() => {
@@ -93,7 +114,33 @@ export default function WorkflowList({ onOpen, readOnly }) {
           </div>
         </div>
       )}
-      {workflows.length === 0 && (
+      {!readOnly && drafts.length > 0 && (
+        <div className="drafts-section">
+          <div className="micro" style={{ marginBottom: 8 }}>
+            unsaved drafts · auto-saved checkpoints
+          </div>
+          {drafts.map((d) => (
+            <div key={d.key} className="wf-card draft">
+              <span className="draft-badge">DRAFT</span>
+              <div className="grow">
+                <h3>{d.name || 'Untitled workflow'}</h3>
+                <div className="meta">
+                  last saved {new Date(d.updated_at).toLocaleString()}
+                  {d.key.startsWith('wf-new-') ? ' · never deployed'
+                    : ` · edits to ${d.key.replace(/^wf-/, '')}`}
+                </div>
+              </div>
+              <button className="primary" onClick={() => resumeDraft(d)}>
+                Resume
+              </button>
+              <button className="danger" onClick={() => discardDraft(d)}>
+                Discard
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+      {workflows.length === 0 && drafts.length === 0 && (
         <div className="micro">
           no workflows yet — build one from device tags, transforms, and
           connectors

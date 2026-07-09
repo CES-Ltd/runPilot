@@ -109,6 +109,16 @@ CREATE TABLE IF NOT EXISTS code_modules (
     updated_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS drafts (
+    key TEXT PRIMARY KEY,      -- e.g. wf-<id> / nb-<module>
+    kind TEXT NOT NULL,        -- 'workflow' | 'notebook'
+    name TEXT DEFAULT '',
+    data TEXT NOT NULL,        -- opaque JSON checkpoint (canvas / cells)
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_drafts_kind ON drafts(kind);
+
 CREATE TABLE IF NOT EXISTS dashboards (
     id TEXT PRIMARY KEY,
     config TEXT NOT NULL,      -- DashboardConfig JSON (source of truth)
@@ -372,6 +382,54 @@ class AssetDB:
 
     def delete_llm_provider(self, provider_id: str) -> bool:
         return self._delete_config("llm_providers", provider_id)
+
+    # ── Drafts (auto-save checkpoints for workflows + notebooks) ──────
+
+    def list_drafts(self, kind: str | None = None) -> list[dict[str, Any]]:
+        if kind:
+            rows = self.conn.execute(
+                "SELECT key, kind, name, updated_at FROM drafts "
+                "WHERE kind = ? ORDER BY updated_at DESC", (kind,)
+            ).fetchall()
+        else:
+            rows = self.conn.execute(
+                "SELECT key, kind, name, updated_at FROM drafts "
+                "ORDER BY updated_at DESC"
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def get_draft(self, key: str) -> dict[str, Any] | None:
+        row = self.conn.execute(
+            "SELECT key, kind, name, data, updated_at FROM drafts WHERE key = ?",
+            (key,),
+        ).fetchone()
+        if not row:
+            return None
+        d = dict(row)
+        d["data"] = json.loads(d["data"])
+        return d
+
+    def save_draft(
+        self, key: str, kind: str, name: str, data: Any
+    ) -> str:
+        from datetime import datetime, timezone
+
+        now = datetime.now(timezone.utc).isoformat()
+        self.conn.execute(
+            "INSERT INTO drafts (key, kind, name, data, updated_at) "
+            "VALUES (?, ?, ?, ?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET kind = excluded.kind, "
+            "name = excluded.name, data = excluded.data, "
+            "updated_at = excluded.updated_at",
+            (key, kind, name, json.dumps(data), now),
+        )
+        self.conn.commit()
+        return now
+
+    def delete_draft(self, key: str) -> bool:
+        cur = self.conn.execute("DELETE FROM drafts WHERE key = ?", (key,))
+        self.conn.commit()
+        return cur.rowcount > 0
 
     def get_setting(self, key: str) -> str | None:
         row = self.conn.execute(

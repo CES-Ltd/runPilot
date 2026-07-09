@@ -7,9 +7,11 @@ import Devices from './components/Devices.jsx';
 import Users from './components/Users.jsx';
 import System from './components/System.jsx';
 import Dashboard from './components/Dashboard.jsx';
+import Twin from './components/Twin.jsx';
 
 const NAV = [
   { key: 'dashboards', label: 'Dashboards' },
+  { key: 'assets', label: 'Assets' },
   { key: 'workflows', label: 'Workflows' },
   { key: 'devices', label: 'Devices' },
   { key: 'users', label: 'Users', adminOnly: true },
@@ -81,6 +83,7 @@ export default function App() {
         />
       )}
       {view.name === 'dashboards' && <Dashboard readOnly={readOnly} />}
+      {view.name === 'assets' && <Twin readOnly={readOnly} />}
       {view.name === 'devices' && <Devices readOnly={readOnly} />}
       {view.name === 'users' && <Users />}
       {view.name === 'system' && <System />}

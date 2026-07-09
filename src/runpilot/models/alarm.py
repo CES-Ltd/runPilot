@@ -28,10 +28,15 @@ class AlarmCategory(str, Enum):
     safety = "safety"
     quality = "quality"
     ai_advisory = "ai_advisory"
+    anomaly = "anomaly"
+    energy = "energy"
+    health = "health"
 
 
 VALID_TRANSITIONS: dict[AlarmState, set[AlarmState]] = {
-    AlarmState.active: {AlarmState.acknowledged},
+    # active → cleared directly = auto-clear on return-to-normal (ISA-18.2
+    # lite: an unacknowledged alarm may clear itself when the cause passes)
+    AlarmState.active: {AlarmState.acknowledged, AlarmState.cleared},
     AlarmState.acknowledged: {AlarmState.cleared},
     AlarmState.cleared: set(),
 }

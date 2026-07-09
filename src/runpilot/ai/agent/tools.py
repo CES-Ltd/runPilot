@@ -261,6 +261,19 @@ async def _get_workflow_status(
     return json.dumps(out)
 
 
+async def _get_kpis(
+    ctx: ToolContext, asset_id: str | None = None, kpi: str | None = None
+) -> str:
+    values = ctx.ts_db.kpi_latest(asset_id=asset_id, kpi=kpi)
+    if not values:
+        return ("No KPI values yet — the KPI service computes OEE/energy/"
+                "health once tags are bound to assets (Assets view).")
+    for v in values:
+        if hasattr(v["ts"], "isoformat"):
+            v["ts"] = v["ts"].isoformat()
+    return json.dumps(values)
+
+
 async def _read_skill(ctx: ToolContext, name: str) -> str:
     skill = ctx.skills.get(name) if ctx.skills else None
     if not skill:
@@ -335,6 +348,15 @@ def build_registry() -> ToolRegistry:
                     "runtime status (readings in/out, last error).",
         parameters={"workflow_id": string},
         handler=_get_workflow_status,
+        permission=Permission.view_data,
+    ))
+    reg.register(Tool(
+        name="get_kpis",
+        description="Latest computed KPIs per asset: oee (+availability/"
+                    "performance/quality), power_avg, energy_kwh_1h, cp/cpk, "
+                    "health_score (0-100).",
+        parameters={"asset_id": string, "kpi": string},
+        handler=_get_kpis,
         permission=Permission.view_data,
     ))
     reg.register(Tool(

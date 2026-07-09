@@ -134,6 +134,11 @@ async def run(
         llm = LLMService(config.ai)
     write_guard = WriteGuard(config.security, audit)
 
+    from runpilot.kpi import KPIService
+
+    kpi = KPIService(bus, asset_db, ts_db, config, llm=llm)
+    await kpi.start()
+
     manager = DriverManager(config)
 
     runner = WorkflowRunner(
@@ -164,6 +169,7 @@ async def run(
         write_guard=write_guard,
         recorder=recorder,
         uns=uns,
+        kpi_service=kpi,
     )
     advisor = None
     if config.ai.enabled and config.ai.agent.proactive_advisories and app.state.llm:
@@ -199,6 +205,7 @@ async def run(
             await advisor.stop()
         await manager.stop()
         await runner.stop()
+        await kpi.stop()
         if uns:
             await uns.stop()
         await orchestrator.stop()

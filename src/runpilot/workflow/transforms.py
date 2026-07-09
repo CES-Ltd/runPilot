@@ -2,8 +2,14 @@
 
 from __future__ import annotations
 
+import math
+import statistics
 from collections import deque
 from typing import Any
+
+import structlog
+
+log = structlog.get_logger()
 
 
 async def unit_convert(
@@ -151,14 +157,14 @@ async def expression(
     return out
 
 
-async def anomaly_detect(
-    readings: list[dict[str, Any]], params: dict[str, Any]
-) -> list[dict[str, Any]]:
-    """Statistical anomaly node — z-score + IQR over a rolling window."""
+def _anomaly_stats_scan(
+    r: dict[str, Any], value: float, params: dict[str, Any],
+    state: dict[str, Any], severity: str,
+) -> None:
+    """Existing z-score + IQR path (also the isolation_forest fallback)."""
     from runpilot.ai.anomaly.detector import AnomalyDetector
     from runpilot.config.schema import AnomalyConfig
 
-    state = params.setdefault("_state", {})
     detector = state.get("_detector")
     if detector is None:
         detector = AnomalyDetector(AnomalyConfig(
@@ -166,24 +172,259 @@ async def anomaly_detect(
             iqr_multiplier=params.get("iqr_multiplier", 1.5),
         ))
         state["_detector"] = detector
+    ts = r.get("timestamp") or 0
+    results = detector.detect(r["tag_id"], value, float(ts))
+    hits = [res for res in results if res.is_anomaly]
+    if hits:
+        worst = max(hits, key=lambda res: res.score)
+        r["anomaly_score"] = round(worst.score, 3)
+        r["alarm"] = {
+            "severity": severity,
+            "category": "anomaly",
+            "message": (
+                f"Anomaly on {r['tag_id']}: value {value} "
+                f"({worst.detector} score {worst.score:.2f})"
+            ),
+            "threshold": params.get("zscore_threshold", 3.0),
+        }
+
+
+def _anomaly_iforest_scan(
+    r: dict[str, Any], value: float, params: dict[str, Any],
+    state: dict[str, Any], severity: str,
+) -> bool:
+    """Isolation Forest path. Returns True when the reading was scored;
+    False means the caller should fall back to the stats path (sklearn
+    missing, or fewer than 100 samples buffered for the tag)."""
+    if state.get("_iforest_unavailable"):
+        return False
+    try:
+        from sklearn.ensemble import IsolationForest
+    except ImportError:
+        state["_iforest_unavailable"] = True  # log once, don't spam
+        log.warning(
+            "sklearn not installed; anomaly_detect falling back to stats",
+            transform="anomaly_detect",
+        )
+        return False
+    tid = r["tag_id"]
+    buf = state.setdefault("_iforest_buf", {}).setdefault(
+        tid, deque(maxlen=500)
+    )
+    buf.append(value)
+    if len(buf) < 100:
+        return False
+    models = state.setdefault("_iforest_model", {})
+    since = state.setdefault("_iforest_since_fit", {})
+    since[tid] = since.get(tid, 0) + 1
+    model = models.get(tid)
+    if model is None or since[tid] >= int(params.get("refit_every", 100)):
+        model = IsolationForest(contamination=0.02, random_state=0)
+        model.fit([[x] for x in buf])
+        models[tid] = model
+        since[tid] = 0
+    if model.predict([[value]])[0] == -1:
+        score = float(-model.decision_function([[value]])[0])
+        r["anomaly_score"] = round(score, 3)
+        r["alarm"] = {
+            "severity": severity,
+            "category": "anomaly",
+            "message": (
+                f"Anomaly on {tid}: value {value} "
+                f"(isolation_forest score {score:.2f})"
+            ),
+            "threshold": 0.0,
+        }
+    return True
+
+
+async def anomaly_detect(
+    readings: list[dict[str, Any]], params: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """Anomaly node — z-score + IQR stats, or Isolation Forest (sklearn)."""
+    state = params.setdefault("_state", {})
     severity = params.get("severity", "medium")
+    use_iforest = params.get("method", "stats") == "isolation_forest"
     for r in readings:
         value = r.get("value")
         if not isinstance(value, (int, float)) or isinstance(value, bool):
             continue
-        ts = r.get("timestamp") or 0
-        results = detector.detect(r["tag_id"], float(value), float(ts))
-        hits = [res for res in results if res.is_anomaly]
-        if hits:
-            worst = max(hits, key=lambda res: res.score)
-            r["anomaly_score"] = round(worst.score, 3)
+        v = float(value)
+        if use_iforest and _anomaly_iforest_scan(r, v, params, state, severity):
+            continue
+        _anomaly_stats_scan(r, v, params, state, severity)
+    return readings
+
+
+# Shewhart control-chart constants (A2, D3, D4) for subgroup sizes 2..10.
+# Standard 3-sigma table per ASTM E2587 / Montgomery, "Introduction to
+# Statistical Quality Control", Appendix VI.
+_SPC_CONSTANTS: dict[int, tuple[float, float, float]] = {
+    2: (1.880, 0.0, 3.267),
+    3: (1.023, 0.0, 2.574),
+    4: (0.729, 0.0, 2.282),
+    5: (0.577, 0.0, 2.114),
+    6: (0.483, 0.0, 2.004),
+    7: (0.419, 0.076, 1.924),
+    8: (0.373, 0.136, 1.864),
+    9: (0.337, 0.184, 1.816),
+    10: (0.308, 0.223, 1.777),
+}
+
+_SPC_MIN_SUBGROUPS = 8  # trailing subgroups needed before limits are trusted
+
+
+def _is_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+async def spc_xbar_r(
+    readings: list[dict[str, Any]], params: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """X-bar/R control chart per tag. Buffers readings into subgroups;
+    alarms when a completed subgroup's mean or range breaches the control
+    limits derived from trailing subgroups. Western Electric run rules
+    are deferred."""
+    n = max(2, min(10, int(params.get("subgroup_size", 5))))
+    scale = params.get("sigma_limit", 3.0) / 3.0  # A2/D3/D4 are 3-sigma
+    severity = params.get("severity", "medium")
+    a2, d3, d4 = _SPC_CONSTANTS[n]
+    state = params.setdefault("_state", {})
+    for r in readings:
+        if not _is_number(r.get("value")):
+            continue
+        tid = r["tag_id"]
+        ts = state.setdefault(tid, {
+            "buf": [],
+            "means": deque(maxlen=50),
+            "ranges": deque(maxlen=50),
+        })
+        ts["buf"].append(float(r["value"]))
+        if len(ts["buf"]) < n:
+            continue
+        xbar = sum(ts["buf"]) / n
+        rng = max(ts["buf"]) - min(ts["buf"])
+        ts["buf"].clear()
+        means, ranges = ts["means"], ts["ranges"]
+        if len(means) >= _SPC_MIN_SUBGROUPS:
+            grand = sum(means) / len(means)
+            rbar = sum(ranges) / len(ranges)
+            ucl_x = grand + scale * a2 * rbar
+            lcl_x = grand - scale * a2 * rbar
+            ucl_r = rbar + scale * (d4 - 1.0) * rbar
+            lcl_r = max(0.0, rbar - scale * (1.0 - d3) * rbar)
+            r["spc"] = {
+                "xbar": round(xbar, 3),
+                "r": round(rng, 3),
+                "ucl_x": round(ucl_x, 3),
+                "lcl_x": round(lcl_x, 3),
+                "ucl_r": round(ucl_r, 3),
+            }
+            if xbar > ucl_x or xbar < lcl_x:
+                r["alarm"] = {
+                    "severity": severity,
+                    "message": (
+                        f"SPC X-bar breach on {tid}: mean {xbar:.3f} "
+                        f"outside [{lcl_x:.3f}, {ucl_x:.3f}]"
+                    ),
+                    "threshold": ucl_x if xbar > ucl_x else lcl_x,
+                }
+            elif rng > ucl_r or rng < lcl_r:
+                r["alarm"] = {
+                    "severity": severity,
+                    "message": (
+                        f"SPC R breach on {tid}: range {rng:.3f} "
+                        f"outside [{lcl_r:.3f}, {ucl_r:.3f}]"
+                    ),
+                    "threshold": ucl_r if rng > ucl_r else lcl_r,
+                }
+        means.append(xbar)
+        ranges.append(rng)
+    return readings
+
+
+async def spc_ewma(
+    readings: list[dict[str, Any]], params: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """EWMA control chart per tag — catches slow drifts that per-sample
+    thresholds miss. Limits use the asymptotic EWMA sigma derived from
+    the running mean/std of the raw values (20-sample warmup)."""
+    lam = float(params.get("lambda", 0.2))
+    sigma_limit = params.get("sigma_limit", 3.0)
+    severity = params.get("severity", "medium")
+    state = params.setdefault("_state", {})
+    for r in readings:
+        if not _is_number(r.get("value")):
+            continue
+        x = float(r["value"])
+        tid = r["tag_id"]
+        ts = state.setdefault(tid, {"z": x, "n": 0, "mean": 0.0, "m2": 0.0})
+        ts["z"] = lam * x + (1.0 - lam) * ts["z"]
+        # Welford running mean/variance of the raw values
+        ts["n"] += 1
+        delta = x - ts["mean"]
+        ts["mean"] += delta / ts["n"]
+        ts["m2"] += delta * (x - ts["mean"])
+        r["ewma"] = round(ts["z"], 3)
+        if ts["n"] < 20:  # warmup
+            continue
+        std = math.sqrt(ts["m2"] / (ts["n"] - 1))
+        if std == 0:
+            continue
+        half_width = sigma_limit * std * math.sqrt(lam / (2.0 - lam))
+        ucl = ts["mean"] + half_width
+        lcl = ts["mean"] - half_width
+        if ts["z"] > ucl or ts["z"] < lcl:
             r["alarm"] = {
                 "severity": severity,
                 "message": (
-                    f"Anomaly on {r['tag_id']}: value {value} "
-                    f"({worst.detector} score {worst.score:.2f})"
+                    f"EWMA drift on {tid}: ewma {ts['z']:.3f} "
+                    f"outside [{lcl:.3f}, {ucl:.3f}]"
                 ),
-                "threshold": params.get("zscore_threshold", 3.0),
+                "threshold": ucl if ts["z"] > ucl else lcl,
+            }
+    return readings
+
+
+async def spc_cpk(
+    readings: list[dict[str, Any]], params: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """Rolling process capability per tag. Computes Cp/Cpk against the
+    spec limits over a sliding window (population sigma) and alarms when
+    Cpk falls below min_cpk."""
+    usl = float(params["usl"])
+    lsl = float(params["lsl"])
+    window = int(params.get("window", 100))
+    min_cpk = params.get("min_cpk", 1.33)
+    severity = params.get("severity", "medium")
+    state = params.setdefault("_state", {})
+    latest: dict[str, dict[str, Any]] = {}
+    for r in readings:
+        if not _is_number(r.get("value")):
+            continue
+        buf = state.setdefault(r["tag_id"], deque(maxlen=window))
+        buf.append(float(r["value"]))
+        latest[r["tag_id"]] = r
+    for tid, r in latest.items():
+        buf = state[tid]
+        if len(buf) < 30:
+            continue
+        mu = statistics.fmean(buf)
+        sigma = statistics.pstdev(buf, mu)
+        if sigma == 0:
+            continue
+        cp = (usl - lsl) / (6.0 * sigma)
+        cpk = min(usl - mu, mu - lsl) / (3.0 * sigma)
+        r["cp"] = round(cp, 3)
+        r["cpk"] = round(cpk, 3)
+        if cpk < min_cpk:
+            r["alarm"] = {
+                "severity": severity,
+                "message": (
+                    f"Capability low on {tid}: Cpk {cpk:.3f} "
+                    f"below minimum {min_cpk}"
+                ),
+                "threshold": min_cpk,
             }
     return readings
 
@@ -359,6 +600,9 @@ TRANSFORM_REGISTRY: dict[str, Any] = {
     "anomaly_detect": anomaly_detect,
     "ai_analyze": ai_analyze,
     "python_code": python_code,
+    "spc_xbar_r": spc_xbar_r,
+    "spc_ewma": spc_ewma,
+    "spc_cpk": spc_cpk,
 }
 
 _SEVERITIES = ["critical", "high", "medium", "low", "info"]
@@ -442,8 +686,48 @@ TRANSFORM_SCHEMAS: dict[str, dict[str, Any]] = {
         "description": "Statistical anomaly detection (z-score + IQR) per "
                        "tag; attaches an alarm when anomalous",
         "params": [
+            {"name": "method", "type": "select",
+             "options": ["stats", "isolation_forest"], "default": "stats"},
             {"name": "zscore_threshold", "type": "number", "default": 3.0},
             {"name": "iqr_multiplier", "type": "number", "default": 1.5},
+            {"name": "refit_every", "type": "number", "default": 100,
+             "description": "isolation_forest: refit after this many samples"},
+            {"name": "severity", "type": "select", "options": _SEVERITIES,
+             "default": "medium"},
+        ],
+    },
+    "spc_xbar_r": {
+        "label": "SPC X-bar/R",
+        "description": "Shewhart X-bar/R control chart per tag; alarms when "
+                       "a subgroup mean or range breaches control limits "
+                       "(Western Electric run rules deferred)",
+        "params": [
+            {"name": "subgroup_size", "type": "number", "default": 5},
+            {"name": "sigma_limit", "type": "number", "default": 3.0},
+            {"name": "severity", "type": "select", "options": _SEVERITIES,
+             "default": "medium"},
+        ],
+    },
+    "spc_ewma": {
+        "label": "SPC EWMA Drift",
+        "description": "EWMA control chart per tag; catches slow drifts "
+                       "that per-sample thresholds miss",
+        "params": [
+            {"name": "lambda", "type": "number", "default": 0.2},
+            {"name": "sigma_limit", "type": "number", "default": 3.0},
+            {"name": "severity", "type": "select", "options": _SEVERITIES,
+             "default": "medium"},
+        ],
+    },
+    "spc_cpk": {
+        "label": "SPC Capability (Cp/Cpk)",
+        "description": "Rolling Cp/Cpk against spec limits per tag; alarms "
+                       "when Cpk drops below min_cpk",
+        "params": [
+            {"name": "usl", "type": "number", "required": True},
+            {"name": "lsl", "type": "number", "required": True},
+            {"name": "window", "type": "number", "default": 100},
+            {"name": "min_cpk", "type": "number", "default": 1.33},
             {"name": "severity", "type": "select", "options": _SEVERITIES,
              "default": "medium"},
         ],

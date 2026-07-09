@@ -93,6 +93,7 @@ devices:
           - {name: panel_packaging_kw, address: "40011", unit: kW}
           - {name: panel_utilities_kw, address: "40013", unit: kW}
           - {name: hvac_kw,            address: "40015", unit: kW}
+          - {name: energy_total_kwh,   address: "40017", data_type: uint32, unit: kWh}
 
   - id: compressor
     name: "Air Compressor AC1"

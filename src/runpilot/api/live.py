@@ -13,6 +13,8 @@ class LiveFeed:
     def __init__(self, maxsize: int = 500) -> None:
         self._maxsize = maxsize
         self._queues: set[asyncio.Queue[TagReading]] = set()
+        # last value per (device_id, tag_id) — powers the digital-twin view
+        self.last: dict[tuple[str, str], TagReading] = {}
 
     def register(self) -> asyncio.Queue[TagReading]:
         q: asyncio.Queue[TagReading] = asyncio.Queue(maxsize=self._maxsize)
@@ -23,6 +25,7 @@ class LiveFeed:
         self._queues.discard(q)
 
     async def on_reading(self, reading: TagReading) -> None:
+        self.last[(reading.device_id, reading.tag_id)] = reading
         for q in self._queues:
             try:
                 q.put_nowait(reading)

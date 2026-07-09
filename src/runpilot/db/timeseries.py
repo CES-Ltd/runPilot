@@ -78,6 +78,15 @@ class TimeSeriesDB:
                 count BIGINT, first_val DOUBLE, last_val DOUBLE
             )
         """)
+        self.conn.execute("""
+            CREATE TABLE IF NOT EXISTS kpi_values (
+                ts TIMESTAMP NOT NULL,
+                kpi VARCHAR NOT NULL,
+                asset_id VARCHAR NOT NULL,
+                value DOUBLE,
+                win VARCHAR
+            )
+        """)
 
     def insert_readings(
         self, readings: list[dict[str, Any]]
@@ -125,6 +134,52 @@ class TimeSeriesDB:
             "value", "raw_value", "quality", "unit", "reading_date",
         ]
         return [dict(zip(cols, row)) for row in result]
+
+    def insert_kpis(self, rows: list[dict[str, Any]]) -> None:
+        if not rows:
+            return
+        self.conn.executemany(
+            "INSERT INTO kpi_values (ts, kpi, asset_id, value, win) "
+            "VALUES (?, ?, ?, ?, ?)",
+            [
+                (r["ts"], r["kpi"], r["asset_id"], r["value"],
+                 r.get("window", "1m"))
+                for r in rows
+            ],
+        )
+
+    def kpi_latest(
+        self, asset_id: str | None = None, kpi: str | None = None
+    ) -> list[dict[str, Any]]:
+        sql = (
+            "SELECT ts, kpi, asset_id, value, win FROM kpi_values "
+            "WHERE 1=1"
+        )
+        params: list[Any] = []
+        if asset_id:
+            sql += " AND asset_id = ?"
+            params.append(asset_id)
+        if kpi:
+            sql += " AND kpi = ?"
+            params.append(kpi)
+        sql += (
+            " QUALIFY row_number() OVER "
+            "(PARTITION BY kpi, asset_id ORDER BY ts DESC) = 1 "
+            "ORDER BY asset_id, kpi"
+        )
+        rows = self.conn.execute(sql, params).fetchall()
+        cols = ["ts", "kpi", "asset_id", "value", "window"]
+        return [dict(zip(cols, r)) for r in rows]
+
+    def kpi_range(
+        self, kpi: str, asset_id: str, start: datetime, end: datetime
+    ) -> list[dict[str, Any]]:
+        rows = self.conn.execute(
+            "SELECT ts, value FROM kpi_values WHERE kpi = ? AND asset_id = ? "
+            "AND ts >= ? AND ts <= ? ORDER BY ts",
+            [kpi, asset_id, start, end],
+        ).fetchall()
+        return [{"ts": r[0], "value": r[1]} for r in rows]
 
     def downsample_1min(
         self, tag_id: str, start: datetime, end: datetime

@@ -388,3 +388,15 @@ table.tags input { width: 100%; font-size: 11px; padding: 3px 5px; }
 .alarm-row .msg { overflow: hidden; text-overflow: ellipsis;
   white-space: nowrap; flex: 1; }
 .add-tile { margin-top: 10px; }
+
+/* digital twin / assets (phase 7) */
+.twin-cols { display: grid; grid-template-columns: 300px 1fr; gap: 24px; }
+.tree { margin-top: 10px; border: 1px solid var(--line); border-radius: 8px;
+  background: var(--panel); padding: 6px 0; max-height: 70vh; overflow-y: auto; }
+.tree-node { padding: 5px 10px; cursor: pointer; font-size: 12px; }
+.tree-node:hover { background: var(--bg-raised); }
+.tree-node.active { color: var(--accent); background: var(--bg-raised); }
+.tree-node .type { margin-right: 6px; opacity: 0.7; }
+.health-badge { border: 1px solid; border-radius: 12px; padding: 2px 10px;
+  font-size: 11px; margin-left: 10px; }
+.proposal ul { margin: 6px 0 8px 16px; }

@@ -100,7 +100,7 @@ def test_transforms_endpoint(wf_client):
     resp = client.get("/api/workflows/transforms", headers=_auth(client))
     assert resp.status_code == 200
     transforms = {t["type"]: t for t in resp.json()["transforms"]}
-    assert len(transforms) == 12
+    assert len(transforms) == 15
     assert any(p["name"] == "hi" for p in transforms["threshold_check"]["params"])
 
 
@@ -283,3 +283,58 @@ async def test_runner_reload_picks_up_changes(runner_env):
     await runner.reload("temp-monitor")
     assert runner.status("temp-monitor") == {"running": False}
     await runner.stop()
+
+
+async def test_anomaly_alarm_category_queryable_feed(tmp_path):
+    """anomaly_detect alarms persist with category='anomaly' and are
+    queryable via GET /api/alarms?category=anomaly (not ?category=process)."""
+    import asyncio
+
+    config = RunPilotConfig.model_validate(CONFIG)
+    asset_db = AssetDB(tmp_path / "assets.db")
+    asset_db.connect()
+    asset_db._conn = _reopen_mt(asset_db._conn, asset_db.db_path)
+    ts_db = TimeSeriesDB(tmp_path / "ts.duckdb")
+    ts_db.connect()
+    auth_db = AuthDB(tmp_path / "auth.db", session_ttl_s=3600)
+    auth_db.connect()
+    auth_db._conn = _reopen_mt(auth_db._conn, auth_db.db_path)
+    audit = AuditLog(tmp_path / "audit.db")
+    audit.connect()
+    audit._conn = _reopen_mt(audit._conn, audit.db_path)
+    auth_db.create_user("eng", "engineer12345!", Role.engineer)
+
+    bus = FakeBus()
+    runner = WorkflowRunner(
+        bus, asset_db, {"mqtt-out": AsyncMock()}, batch_window_s=0.05
+    )
+    wf = {**WF, "transforms": [
+        {"id": "anom", "type": "anomaly_detect",
+         "params": {"zscore_threshold": 3.0}},
+    ]}
+    await runner.start(seed=[WorkflowConfig.model_validate(wf)])
+    cb = bus.subs["enriched.d1.temp-1"]
+    for v in (10.0, 10.5, 10.2, 10.4, 10.1):  # stable baseline
+        await cb(_reading(value=v))
+    await cb(_reading(value=50.0))  # spike → z-score anomaly
+    await asyncio.sleep(0.2)
+    await runner.stop()
+
+    rows = asset_db.conn.execute(
+        "SELECT * FROM alarms WHERE state = 'active'"
+    ).fetchall()
+    assert len(rows) == 1
+    assert rows[0]["category"] == "anomaly"
+
+    app = create_app(config, asset_db, ts_db, auth_db, audit)
+    client = TestClient(app)
+    h = _auth(client)
+    feed = client.get("/api/alarms", params={"category": "anomaly"},
+                      headers=h).json()
+    assert len(feed) == 1
+    assert feed[0]["category"] == "anomaly"
+    assert feed[0]["tag_id"] == "temp-1"
+    assert client.get("/api/alarms", params={"category": "process"},
+                      headers=h).json() == []
+    for db in (asset_db, ts_db, auth_db, audit):
+        db.close()

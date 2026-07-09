@@ -125,7 +125,21 @@ class AssetDB:
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.execute("PRAGMA foreign_keys=ON")
         self._conn.executescript(_SCHEMA)
+        self._migrate()
         self._conn.commit()
+
+    def _migrate(self) -> None:
+        """Column-level twin of CREATE TABLE IF NOT EXISTS: idempotent
+        try-ALTER for columns added after a table shipped."""
+        assert self._conn is not None
+        for ddl in (
+            "ALTER TABLE alarms ADD COLUMN shelved_until TEXT",
+            "ALTER TABLE alarms ADD COLUMN escalated_at TEXT",
+        ):
+            try:
+                self._conn.execute(ddl)
+            except sqlite3.OperationalError:
+                pass  # column already exists
 
     def close(self) -> None:
         if self._conn:

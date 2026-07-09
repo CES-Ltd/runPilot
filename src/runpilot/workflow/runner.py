@@ -278,7 +278,7 @@ class WorkflowRunner:
                         tag_id,
                         str(r.get("device_id", "unknown")),
                         severity,
-                        "process",
+                        alarm.get("category", "process"),
                         message,
                         r.get("value"),
                         alarm.get("threshold", 0.0),

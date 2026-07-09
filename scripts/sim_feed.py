@@ -1,6 +1,6 @@
 """Plant digital-twin demo feed — a simulated high-speed bottling line
 (~600 bpm) published live onto the NATS bus, so the whole product demos
-with no PLC: 5 devices, 38 tags, servo axes, utilities/electrical segment,
+with no PLC: 5 devices, 39 tags, servo axes, utilities/electrical segment,
 production counters, and fault scenarios targeting specific assets.
 
 Readings enter at raw.> exactly where drivers publish, for the devices
@@ -211,6 +211,13 @@ def sample(scenario: str, t: int) -> dict[str, tuple[float, str]]:
     return out
 
 
+def total_kw(values: dict[str, tuple[float, str]]) -> float:
+    return sum(values[k][0] for k in (
+        "utilities-elec.panel_filling_kw", "utilities-elec.panel_packaging_kw",
+        "utilities-elec.panel_utilities_kw", "utilities-elec.hvac_kw",
+    ))
+
+
 def reject_fraction(scenario: str, t: int) -> float:
     if scenario == "quality-drift" or (
         scenario == "demo" and _TOUR[(t // 120) % len(_TOUR)] is quality_drift
@@ -238,6 +245,7 @@ async def main(scenario: str, url: str, duration: float | None,
     bus = NATSBus(url)
     await bus.connect()
     good, reject = counts
+    energy = 0.0
     print(f"feeding '{scenario}' → {len(PLANT)} devices @ {url}"
           + (f" for {duration:.0f}s" if duration else " (Ctrl-C to stop)"))
     t = 0
@@ -252,10 +260,14 @@ async def main(scenario: str, url: str, duration: float | None,
                 rf = reject_fraction(scenario, t)
                 good += rate * (1 - rf)
                 reject += rate * rf
+            energy += total_kw(values) / 3600.0  # kWh this second
             await bus.publish_reading(
                 "raw", reading("line-plc", "good_count", good, "units"))
             await bus.publish_reading(
                 "raw", reading("line-plc", "reject_count", reject, "units"))
+            await bus.publish_reading(
+                "raw",
+                reading("utilities-elec", "energy_total_kwh", energy, "kWh"))
             t += 1
             await asyncio.sleep(1)
         print(f"done after {t}s (good={good:.0f} reject={reject:.0f})")
@@ -265,7 +277,7 @@ async def main(scenario: str, url: str, duration: float | None,
 
 def _selfcheck() -> None:
     all_keys = {f"{d}.{t}" for d, tags in PLANT.items() for t in tags}
-    assert len(all_keys) == 36, len(all_keys)  # +2 counters = 38 published
+    assert len(all_keys) == 36, len(all_keys)  # +counters+energy = 39 published
     for name in SCENARIOS:
         for t in (0, 90, 250, 500):
             assert set(sample(name, t)) == all_keys, (name, t)
@@ -290,7 +302,7 @@ def _selfcheck() -> None:
     # demo tour visits every fault fn across one 840 s cycle
     seen = {_TOUR[(t // 120) % len(_TOUR)].__name__ for t in range(0, 840, 120)}
     assert len(seen) == 7, seen
-    print("sim_feed self-check OK —", len(all_keys) + 2, "tags")
+    print("sim_feed self-check OK —", len(all_keys) + 3, "tags")
 
 
 if __name__ == "__main__":

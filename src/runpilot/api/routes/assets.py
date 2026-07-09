@@ -181,6 +181,55 @@ async def save_bindings(request: Request, asset_id: str) -> JSONResponse:
 
 
 @router.get(
+    "/{asset_id}/twin",
+    dependencies=[Depends(require_permission(Permission.view_data))],
+)
+async def twin(request: Request, asset_id: str) -> JSONResponse:
+    """Digital-twin lite: live bound values + KPIs + active alarms +
+    health for one asset. History playback = the existing history API."""
+    state = request.app.state
+    asset = state.asset_db.get_asset(asset_id)
+    if asset is None:
+        return JSONResponse({"detail": "Not found"}, status_code=404)
+    bindings = state.asset_db.list_bindings(asset_id)
+    live_feed = getattr(state, "live", None)
+    live: dict[str, dict] = {}
+    if live_feed is not None:
+        for b in bindings:
+            r = live_feed.last.get((b.device_id, b.tag_name))
+            if r is not None:
+                live[b.tag_name] = {
+                    "value": r.value, "unit": r.unit,
+                    "quality": r.quality.value,
+                    "ts": r.timestamp_utc.isoformat(),
+                    "tag_class": b.tag_class.value,
+                }
+    kpis = state.ts_db.kpi_latest(asset_id=asset_id)
+    for v in kpis:
+        v["ts"] = v["ts"].isoformat() if hasattr(v["ts"], "isoformat") else v["ts"]
+    tag_ids = [b.tag_name for b in bindings] + [f"health:{asset_id}"]
+    marks = ",".join("?" * len(tag_ids))
+    alarms = [
+        dict(r)
+        for r in state.asset_db.conn.execute(
+            f"SELECT * FROM alarms WHERE state != 'cleared' "  # noqa: S608
+            f"AND tag_id IN ({marks}) ORDER BY created_at DESC LIMIT 20",
+            tag_ids,
+        ).fetchall()
+    ]
+    health = next((k["value"] for k in kpis if k["kpi"] == "health_score"), None)
+    return JSONResponse({
+        "asset": asset.model_dump(),
+        "children": [c.model_dump() for c in state.asset_db.get_children(asset_id)],
+        "bindings": [b.model_dump(mode="json") for b in bindings],
+        "live": live,
+        "kpis": kpis,
+        "alarms": alarms,
+        "health": health,
+    })
+
+
+@router.get(
     "/{asset_id}/path",
     dependencies=[Depends(require_permission(Permission.view_data))],
 )

@@ -21,6 +21,7 @@ async def list_alarms(
     request: Request,
     state: str | None = None,
     severity: str | None = None,
+    category: str | None = None,
 ) -> JSONResponse:
     asset_db = request.app.state.asset_db
     query = "SELECT * FROM alarms WHERE 1=1"
@@ -31,6 +32,9 @@ async def list_alarms(
     if severity:
         query += " AND severity = ?"
         params.append(severity)
+    if category:
+        query += " AND category = ?"
+        params.append(category)
     query += " ORDER BY created_at DESC LIMIT 100"
     rows = asset_db.conn.execute(query, params).fetchall()
     return JSONResponse([dict(r) for r in rows])

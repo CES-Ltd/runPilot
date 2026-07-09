@@ -65,9 +65,11 @@ def synth_day(hours: int = 24) -> tuple[list[dict], list[tuple[int, float, float
     """
     now = datetime.now(timezone.utc).replace(second=0, microsecond=0)
     start = now - timedelta(hours=hours)
+    from sim_feed import total_kw
+
     readings: list[dict] = []
     counters: list[tuple[int, float, float]] = []
-    good = reject = 0.0
+    good = reject = energy = 0.0
     total_min = hours * 60
     for m in range(total_min):
         ts = start + timedelta(minutes=m)
@@ -88,12 +90,17 @@ def synth_day(hours: int = 24) -> tuple[list[dict], list[tuple[int, float, float
                   else REJECT_FRACTION_NORMAL)
             good += rate * (1 - rf)
             reject += rate * rf
+        energy += total_kw(values) / 60.0  # kWh per minute step
         counters.append((m, good, reject))
-        for tag, val in (("good_count", good), ("reject_count", reject)):
+        for device, tag, val, unit in (
+            ("line-plc", "good_count", good, "units"),
+            ("line-plc", "reject_count", reject, "units"),
+            ("utilities-elec", "energy_total_kwh", energy, "kWh"),
+        ):
             readings.append({
-                "timestamp": ts, "tag_id": tag, "device_id": "line-plc",
-                "value": round(val, 1), "raw_value": round(val, 1),
-                "quality": "good", "unit": "units",
+                "timestamp": ts, "tag_id": tag, "device_id": device,
+                "value": round(val, 2), "raw_value": round(val, 2),
+                "quality": "good", "unit": unit,
             })
     return readings, counters
 
@@ -130,6 +137,32 @@ ASSETS = [
      "medium", {"device_id": "utilities-elec", "tag": "power_factor"}),
     ("demo-sen-comp-press", "compressor", "sensor", 5, "Discharge Pressure",
      "medium", {"device_id": "compressor", "tag": "discharge_pressure"}),
+]
+
+# (asset, device, tag, tag_class[, params]) — powers the KPI/UNS/twin layer
+BINDINGS = [
+    ("line-plc", "line-plc", "line_run_state", "run_state"),
+    ("line-plc", "line-plc", "good_count", "good_count"),
+    ("line-plc", "line-plc", "reject_count", "reject_count"),
+    ("line-plc", "line-plc", "line_speed", "speed"),
+    ("line-plc", "line-plc", "accumulation_pct", "level"),
+    ("filler", "filler", "filler_motor_temp", "temperature"),
+    ("filler", "filler", "filler_vibration", "vibration"),
+    ("filler", "filler", "x_axis_velocity", "speed"),
+    ("filler", "filler", "y_axis_velocity", "speed"),
+    ("filler", "filler", "fill_volume", "quality_measurement",
+     {"usl": 503, "lsl": 497}),
+    ("capper", "capper", "capper_vibration", "vibration"),
+    ("capper", "capper", "capper_motor_temp", "temperature"),
+    ("capper", "capper", "capper_speed", "speed"),
+    ("utilities-elec", "utilities-elec", "panel_filling_kw", "power_kw"),
+    ("utilities-elec", "utilities-elec", "panel_packaging_kw", "power_kw"),
+    ("utilities-elec", "utilities-elec", "panel_utilities_kw", "power_kw"),
+    ("utilities-elec", "utilities-elec", "hvac_kw", "power_kw"),
+    ("utilities-elec", "utilities-elec", "energy_total_kwh", "energy_kwh"),
+    ("compressor", "compressor", "discharge_pressure", "pressure"),
+    ("compressor", "compressor", "comp_motor_temp", "temperature"),
+    ("compressor", "compressor", "oil_temp", "temperature"),
 ]
 
 SHIFT_TIMES = [("a", 6, 14), ("b", 14, 22), ("c", 22, 6)]
@@ -181,13 +214,23 @@ def seed(hours: int, data_dir: str, config_path: str) -> dict[str, int]:
         counts["devices"] = len(cfg.devices)
         counts["workflows"] = len(cfg.workflows)
 
-        # 2. asset tree
+        # 2. asset tree + tag-class bindings (feeds KPI/UNS/twin)
         for aid, parent, atype, level, name, crit, meta in ASSETS:
             asset_db.create_asset(Asset(
                 id=aid, parent_id=parent, asset_type=atype, name=name,
                 criticality=crit, metadata=meta,
             ))
         counts["assets"] = len(ASSETS)
+        from runpilot.models.asset import TagBinding
+
+        for spec in BINDINGS:
+            asset_id, device, tag, cls = spec[:4]
+            params = spec[4] if len(spec) > 4 else {}
+            asset_db.save_binding(TagBinding(
+                asset_id=asset_id, device_id=device, tag_name=tag,
+                tag_class=cls, params=params,
+            ))
+        counts["bindings"] = len(BINDINGS)
 
         # 3. readings backfill (wipe sim devices first — idempotent)
         devices = list(PLANT)
@@ -325,7 +368,7 @@ def _selfcheck() -> None:
     assert all(b >= a for a, b in zip(goods, goods[1:])), "counters not monotonic"
     assert counters[-1][1] > 400_000  # ~600bpm x ~13h effective running
     # ~38 tags + 2 counters per minute
-    assert len(readings) == 1440 * 38, len(readings)
+    assert len(readings) == 1440 * 39, len(readings)  # 36 PLANT + 3 derived
     # OEE math sanity on a synthetic shift
     from runpilot.models.production import ProductionRun
     run = ProductionRun(

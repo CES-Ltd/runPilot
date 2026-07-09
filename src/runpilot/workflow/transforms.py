@@ -188,6 +188,108 @@ async def anomaly_detect(
     return readings
 
 
+_CODE_ALLOWED_MODULES = {
+    "math", "statistics", "json", "datetime", "time", "re",
+    "collections", "itertools", "functools",
+}
+_CODE_MAX_OUTPUT = 10_000
+
+
+def _code_import(name, *args, **kwargs):
+    import importlib
+
+    if name.split(".")[0] not in _CODE_ALLOWED_MODULES:
+        raise ImportError(
+            f"import of {name!r} not allowed in python_code nodes "
+            f"(allowed: {', '.join(sorted(_CODE_ALLOWED_MODULES))})"
+        )
+    return importlib.import_module(name)
+
+
+_INPLACE_OPS = {
+    "+=": lambda x, y: x + y, "-=": lambda x, y: x - y,
+    "*=": lambda x, y: x * y, "/=": lambda x, y: x / y,
+    "//=": lambda x, y: x // y, "%=": lambda x, y: x % y,
+    "**=": lambda x, y: x ** y,
+}
+
+
+def compile_user_code(src: str):
+    """Compile user code under RestrictedPython; returns transform fn.
+
+    Contract: the code must define `def transform(readings, state)`
+    returning list[dict].
+    """
+    from RestrictedPython import compile_restricted, safe_builtins
+    from RestrictedPython.Eval import (
+        default_guarded_getitem,
+        default_guarded_getiter,
+    )
+    from RestrictedPython.Guards import (
+        full_write_guard,
+        guarded_iter_unpack_sequence,
+        safer_getattr,
+    )
+
+    code_obj = compile_restricted(src, "<python_code>", "exec")
+    builtins = dict(safe_builtins)
+    builtins.update({
+        "list": list, "dict": dict, "set": set, "tuple": tuple,
+        "min": min, "max": max, "sum": sum, "sorted": sorted,
+        "enumerate": enumerate, "reversed": reversed, "any": any,
+        "all": all, "zip": zip, "map": map, "filter": filter,
+        "__import__": _code_import,
+    })
+    env = {
+        "__builtins__": builtins,
+        "__metaclass__": type,
+        "__name__": "python_code",
+        "_getattr_": safer_getattr,
+        "_getitem_": default_guarded_getitem,
+        "_getiter_": default_guarded_getiter,
+        "_iter_unpack_sequence_": guarded_iter_unpack_sequence,
+        "_write_": full_write_guard,
+        "_inplacevar_": lambda op, x, y: _INPLACE_OPS[op](x, y),
+        "_print_": lambda *a: None,  # print is a no-op in nodes
+    }
+    exec(code_obj, env)  # noqa: S102 — restricted bytecode, guarded env
+    fn = env.get("transform")
+    if not callable(fn):
+        raise ValueError("code must define: def transform(readings, state)")
+    return fn
+
+
+async def python_code(
+    readings: list[dict[str, Any]], params: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """Custom code node — RestrictedPython sandbox, wall-clock bounded.
+
+    # ponytail: a guardrail against accidents, not a jail — deploys are
+    # RBAC-gated and security.custom_code_enabled is the kill-switch.
+    # The timeout abandons (not kills) a runaway thread; process-level
+    # isolation is the upgrade path if untrusted authors ever matter.
+    """
+    import asyncio
+
+    src = params.get("code", "")
+    if not src.strip():
+        return readings
+    state = params.setdefault("_state", {})
+    cache_key = hash(src)
+    if state.get("_code_key") != cache_key:
+        state["_fn"] = compile_user_code(src)
+        state["_code_key"] = cache_key
+        state.setdefault("user", {})
+    timeout = float(params.get("timeout_s", 5.0))
+    out = await asyncio.wait_for(
+        asyncio.to_thread(state["_fn"], readings, state["user"]),
+        timeout=timeout,
+    )
+    if not isinstance(out, list) or not all(isinstance(r, dict) for r in out):
+        raise ValueError("transform() must return list[dict]")
+    return out[:_CODE_MAX_OUTPUT]
+
+
 async def ai_analyze(
     readings: list[dict[str, Any]], params: dict[str, Any]
 ) -> list[dict[str, Any]]:
@@ -256,6 +358,7 @@ TRANSFORM_REGISTRY: dict[str, Any] = {
     "expression": expression,
     "anomaly_detect": anomaly_detect,
     "ai_analyze": ai_analyze,
+    "python_code": python_code,
 }
 
 _SEVERITIES = ["critical", "high", "medium", "low", "info"]
@@ -343,6 +446,18 @@ TRANSFORM_SCHEMAS: dict[str, dict[str, Any]] = {
             {"name": "iqr_multiplier", "type": "number", "default": 1.5},
             {"name": "severity", "type": "select", "options": _SEVERITIES,
              "default": "medium"},
+        ],
+    },
+    "python_code": {
+        "label": "Custom Code (Python)",
+        "description": "Full custom logic: define transform(readings, state)"
+                       " -> list[dict]. Sandboxed; imports limited to math, "
+                       "statistics, json, datetime, time, re, collections, "
+                       "itertools, functools. state persists across batches.",
+        "params": [
+            {"name": "code", "type": "code",
+             "description": "def transform(readings, state): ..."},
+            {"name": "timeout_s", "type": "number", "default": 5},
         ],
     },
     "ai_analyze": {

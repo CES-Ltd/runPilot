@@ -7,9 +7,14 @@ import math
 import pytest
 
 from runpilot.ai.anomaly.detector import AnomalyDetector
-from runpilot.ai.llm.provider import LLMService
+from runpilot.ai.llm.provider import LLMService, _is_local, endpoint_kwargs
 from runpilot.ai.rag.retriever import RAGRetriever, _cosine_sim
-from runpilot.config.schema import AIConfig, AnomalyConfig, EmbeddingConfig, LLMProvider
+from runpilot.config.schema import (
+    AIConfig,
+    AnomalyConfig,
+    EmbeddingConfig,
+    LLMProviderEndpoint,
+)
 
 # ── Anomaly Detection ──────────────────────────────────────────
 
@@ -84,14 +89,11 @@ class MockLLM(LLMService):
         self._fail_cloud = fail_cloud
         self.calls = []
 
-    async def _call_provider(
-        self, provider, model, prompt, temperature,
-        max_tokens, timeout,
-    ):
-        self.calls.append({"provider": provider, "model": model})
-        if provider == LLMProvider.litellm and self._fail_local:
+    async def _call_endpoint(self, ep, prompt):
+        self.calls.append({"endpoint": ep.id, "model": ep.model})
+        if _is_local(ep) and self._fail_local:
             raise ConnectionError("local unavailable")
-        if provider != LLMProvider.litellm and self._fail_cloud:
+        if not _is_local(ep) and self._fail_cloud:
             raise ConnectionError("cloud unavailable")
         return self._responses.get(prompt, f"response to: {prompt}")
 
@@ -185,3 +187,122 @@ def test_cosine_similarity():
     assert _cosine_sim([1, 0], [1, 0]) == pytest.approx(1.0)
     assert _cosine_sim([1, 0], [0, 1]) == pytest.approx(0.0)
     assert _cosine_sim([0, 0], [1, 1]) == pytest.approx(0.0)
+
+
+# ── Multi-provider endpoint layer ───────────────────────────────
+
+
+def test_endpoint_kwargs_styles(monkeypatch):
+    monkeypatch.setenv("MMX_KEY", "sk-test")
+    minimax = LLMProviderEndpoint(
+        id="mmx", api_style="anthropic", model="MiniMax-M2",
+        base_url="https://api.minimax.io/anthropic", api_key_env="MMX_KEY",
+    )
+    kw = endpoint_kwargs(minimax)
+    assert kw["model"] == "anthropic/MiniMax-M2"
+    assert kw["api_base"] == "https://api.minimax.io/anthropic"
+    assert kw["api_key"] == "sk-test"
+
+    azure = LLMProviderEndpoint(
+        id="az", api_style="azure", model="gpt-4o-dep",
+        base_url="https://x.openai.azure.com", api_version="2024-06-01",
+    )
+    kw = endpoint_kwargs(azure)
+    assert kw["model"] == "azure/gpt-4o-dep"
+    assert kw["api_version"] == "2024-06-01"
+
+    vllm = LLMProviderEndpoint(
+        id="vllm", api_style="openai", model="qwen3",
+        base_url="http://10.0.0.5:8000/v1",
+    )
+    assert endpoint_kwargs(vllm)["model"] == "openai/qwen3"
+
+    ollama = LLMProviderEndpoint(id="ol", api_style="ollama", model="phi3")
+    assert endpoint_kwargs(ollama)["model"] == "ollama/phi3"
+    assert _is_local(ollama)
+
+
+def test_endpoint_kwargs_missing_key_env_raises():
+    ep = LLMProviderEndpoint(
+        id="x", api_style="openai", model="m", api_key_env="DOES_NOT_EXIST_123",
+    )
+    with pytest.raises(RuntimeError, match="DOES_NOT_EXIST_123"):
+        endpoint_kwargs(ep)
+
+
+def test_legacy_config_synthesized():
+    cfg = AIConfig.model_validate({"llm": {
+        "provider": "litellm", "model": "ollama/phi3:mini",
+        "fallback_to_cloud": True,
+        "cloud_provider": "anthropic", "cloud_model": "claude-haiku-4-5",
+    }})
+    ids = [p.id for p in cfg.llm.providers]
+    assert ids == ["local", "cloud"]
+    assert cfg.llm.chain == ["local", "cloud"]
+    assert cfg.llm.providers[1].api_style == "anthropic"
+
+
+def test_explicit_chain_order_and_validation():
+    cfg = AIConfig.model_validate({"llm": {"providers": [
+        {"id": "a", "api_style": "openai", "model": "m1"},
+        {"id": "b", "api_style": "ollama", "model": "m2"},
+    ], "chain": ["b", "a"]}})
+    assert [p.id for p in cfg.llm.providers] == ["a", "b"]
+    assert cfg.llm.chain == ["b", "a"]
+
+    with pytest.raises(ValueError, match="unknown providers"):
+        AIConfig.model_validate({"llm": {"providers": [
+            {"id": "a", "api_style": "openai", "model": "m"},
+        ], "chain": ["ghost"]}})
+
+
+class ChainSpy(LLMService):
+    def __init__(self, config, fail_ids=()):
+        super().__init__(config)
+        self.fail_ids = set(fail_ids)
+        self.tried = []
+
+    async def _call_endpoint(self, ep, prompt):
+        self.tried.append(ep.id)
+        if ep.id in self.fail_ids:
+            raise ConnectionError(ep.id)
+        return f"ok:{ep.id}"
+
+
+@pytest.mark.asyncio
+async def test_chain_fallback_order():
+    cfg = AIConfig.model_validate({"llm": {"providers": [
+        {"id": "minimax", "api_style": "anthropic", "model": "MiniMax-M2"},
+        {"id": "foundry", "api_style": "azure", "model": "gpt-4o"},
+        {"id": "local", "api_style": "ollama", "model": "phi3"},
+    ]}})
+    llm = ChainSpy(cfg, fail_ids={"minimax"})
+    assert await llm.generate("hi") == "ok:foundry"
+    assert llm.tried == ["minimax", "foundry"]
+
+
+@pytest.mark.asyncio
+async def test_chat_cloud_first_reorders_local():
+    cfg = AIConfig.model_validate({"llm": {"providers": [
+        {"id": "local", "api_style": "ollama", "model": "phi3"},
+        {"id": "cloud", "api_style": "anthropic", "model": "claude-haiku-4-5"},
+    ]}})
+    llm = LLMService(cfg)
+    chain = llm.resolved_chain(cloud_first=True)
+    assert [p.id for p in chain] == ["cloud", "local"]
+    # generate() keeps configured order
+    assert [p.id for p in llm.resolved_chain()] == ["local", "cloud"]
+
+
+@pytest.mark.asyncio
+async def test_test_endpoint_reports():
+    cfg = AIConfig.model_validate({"llm": {"providers": [
+        {"id": "up", "api_style": "openai", "model": "m"},
+        {"id": "down", "api_style": "openai", "model": "m"},
+    ]}})
+    llm = ChainSpy(cfg, fail_ids={"down"})
+    ok = await llm.test_endpoint("up")
+    assert ok["ok"] and "latency_ms" in ok
+    bad = await llm.test_endpoint("down")
+    assert not bad["ok"]
+    assert not (await llm.test_endpoint("ghost"))["ok"]

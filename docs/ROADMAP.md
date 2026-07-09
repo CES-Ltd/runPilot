@@ -20,32 +20,44 @@ offline, and audit trails everywhere.
 
 | Pillar | Capability |
 |---|---|
-| Connect | 8 protocols out of the box: OPC-UA, Modbus TCP/RTU, Siemens S7, EtherNet/IP, MELSEC, FINS, MQTT |
-| See | Live SSE dashboards-ready API, DuckDB history, ISA-95 asset model |
-| Act | Visual workflow builder (transforms, thresholds, code/expression nodes, PLC write-back with kill-switches) |
-| Think | On-edge AI: anomaly nodes, LLM analysis nodes, operator chat with tools + skills, workflow generation from a prompt |
+| Connect | 8 protocols out of the box: OPC-UA, Modbus TCP/RTU, Siemens S7, EtherNet/IP, MELSEC, FINS, MQTT — managed from the browser (forms, test-connection, tag **browse**, CSV import, AI tag-name mapper) |
+| See | Live SSE API, DuckDB history, ISA-95 asset model, system health + Prometheus `/metrics` |
+| Act | Visual workflow builder (transforms, thresholds, `expression` + sandboxed `python_code` nodes with Write-with-AI, PLC write-back with kill-switches) |
+| Think | On-edge AI: anomaly nodes, LLM analysis nodes, operator chat with tools + skills, workflow generation from a prompt — **any LLM vendor** (Anthropic/MiniMax/OpenAI/Azure Foundry/Ollama/vLLM) via a fallback chain |
 | Share | MQTT, HTTP, Kafka, Azure Event Hubs, AWS Kinesis outputs with store-and-forward buffering |
+| Run | Browser-managed users/devices/connectors (hot-applied, no restart), DB backup, config export/import |
 | Trust | RBAC, audit log on every mutation, human-confirm gates on PLC writes, offline degradation |
+
+**Positioning vs. the market** (Litmus Edge, HighByte, N3uron, Ignition):
+we match the table stakes — driver breadth, tag browse/CSV, store-and-forward,
+UNS/asset modeling, fleet-ready — while leading where incumbents are weakest:
+a **conversational AI surface** (onboarding, authoring, triage) they don't
+ship, and transparent self-service instead of opaque per-device licensing.
+Scope stays a pure **data aggregator** — no HMI screen designer, no MES
+modules; land data into the cloud analytics the customer already owns.
 
 ## Roadmap
 
 ### Horizon 1 — remove the last friction from day one (weeks)
 
-1. **Commissioning wizard** — guided UI flow: pick protocol → scan/enter
-   address → live value preview → byte-order auto-fix suggestions → save
-   device. Turns the YAML config into a click path (schema + hot-reload
-   already exist).
-2. **Tag browse** — OPC-UA browse and pycomm3 `get_tag_list()` so tags are
-   *discovered*, not typed. Biggest single time-saver on real sites.
-3. **OEE / line dashboard** — availability × performance × quality tiles on
-   top of the existing production model and OEE math; downtime Pareto chart.
-4. **Alarm management suite** — auto-clear on return-to-normal, shelving,
+1. ✅ **Browser device management + tag browse + CSV + AI mapper** — *shipped*.
+   Tags are now discovered/imported, not hand-typed in YAML.
+2. **Dashboards-lite** — built-in tile grid (live value, sparkline, gauge,
+   KPI card, alarm list) on the existing LiveFeed/history APIs; the
+   self-sufficiency piece still missing for a demo without Grafana.
+3. **Alarm management suite** — auto-clear on return-to-normal, shelving,
    escalation policies, flood suppression (the AI triage skill exists;
    make the state machine do the work).
-5. **Sparkplug B** — both ingest and publish; instant compatibility with
+4. **Sparkplug B** — both ingest and publish; instant compatibility with
    the Ignition/HiveMQ UNS ecosystem.
-6. **Database sinks** — TimescaleDB/PostgreSQL and S3/Parquet connectors
-   (the registry makes each a ~150-line addition).
+5. **Database & cloud sinks** — TimescaleDB/PostgreSQL, InfluxDB, S3/Blob,
+   AWS IoT Core, Azure IoT Hub, GCP Pub/Sub (the connector registry makes
+   each a ~150-line addition).
+6. **KPI framework + insight apps** — a `tag_class` binding layer feeding
+   OEE, energy, predictive-maintenance, quality (SPC), anomaly, and
+   digital-twin views. Aggregator-scoped: primitives + KPI computers + LLM
+   narration, *not* MES modules (even Litmus ships no turnkey OEE app —
+   the differentiator is the LLM "why", not the metric).
 
 ### Horizon 2 — from pilot to plant (months)
 

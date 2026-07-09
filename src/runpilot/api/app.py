@@ -11,7 +11,18 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from runpilot.api.routes import ai, alarms, assets, auth, sensors, workflows
+from runpilot.api.routes import (
+    ai,
+    alarms,
+    assets,
+    auth,
+    devices,
+    sensors,
+    system,
+    users,
+    workflows,
+)
+from runpilot.api.routes import connectors as connectors_routes
 from runpilot.security.middleware import AuthMiddleware
 
 if TYPE_CHECKING:
@@ -36,6 +47,7 @@ def create_app(
     runner: Any = None,
     llm: Any = None,
     write_guard: Any = None,
+    recorder: Any = None,
 ) -> FastAPI:
     app = FastAPI(title="RunPilot", version="0.1.0")
 
@@ -48,6 +60,7 @@ def create_app(
     app.state.connectors = connectors or {}
     app.state.driver_manager = driver_manager
     app.state.runner = runner
+    app.state.recorder = recorder
 
     # AI services — all imports are light; litellm/torch load lazily on use
     app.state.llm = None
@@ -105,6 +118,10 @@ def create_app(
     app.include_router(alarms.router)
     app.include_router(assets.router)
     app.include_router(workflows.router)
+    app.include_router(devices.router)
+    app.include_router(connectors_routes.router)
+    app.include_router(users.router)
+    app.include_router(system.router)
     app.include_router(ai.router)
 
     @app.get("/health")

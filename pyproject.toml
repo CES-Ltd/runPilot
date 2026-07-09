@@ -24,6 +24,7 @@ dependencies = [
     "duckdb>=1.0",
     "bcrypt>=4.0",
     "simpleeval>=1.0",
+    "restrictedpython>=7.1",
 ]
 
 [project.optional-dependencies]

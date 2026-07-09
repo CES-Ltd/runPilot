@@ -79,6 +79,18 @@ CREATE TABLE IF NOT EXISTS workflows (
     ui TEXT DEFAULT '{}',      -- canvas node positions
     updated_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS devices (
+    id TEXT PRIMARY KEY,
+    config TEXT NOT NULL,      -- DeviceConfig JSON (source of truth)
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS connectors (
+    id TEXT PRIMARY KEY,
+    config TEXT NOT NULL,      -- ConnectorConfig JSON (source of truth)
+    updated_at TEXT NOT NULL
+);
 """
 
 
@@ -221,6 +233,56 @@ class AssetDB:
         )
         self.conn.commit()
         return cur.rowcount > 0
+
+    # ── Devices & connectors (browser-managed config) ────────────────
+
+    def _list_configs(self, table: str, model: type) -> list[Any]:
+        rows = self.conn.execute(
+            f"SELECT config FROM {table} ORDER BY id"  # noqa: S608
+        ).fetchall()
+        return [model.model_validate_json(r["config"]) for r in rows]
+
+    def _save_config(self, table: str, cfg: Any) -> None:
+        from datetime import datetime, timezone
+
+        self.conn.execute(
+            f"INSERT INTO {table} (id, config, updated_at) "  # noqa: S608
+            "VALUES (?, ?, ?) "
+            "ON CONFLICT(id) DO UPDATE SET config = excluded.config, "
+            "updated_at = excluded.updated_at",
+            (cfg.id, cfg.model_dump_json(),
+             datetime.now(timezone.utc).isoformat()),
+        )
+        self.conn.commit()
+
+    def _delete_config(self, table: str, cfg_id: str) -> bool:
+        cur = self.conn.execute(
+            f"DELETE FROM {table} WHERE id = ?", (cfg_id,)  # noqa: S608
+        )
+        self.conn.commit()
+        return cur.rowcount > 0
+
+    def list_devices(self) -> list[Any]:
+        from runpilot.config.schema import DeviceConfig
+
+        return self._list_configs("devices", DeviceConfig)
+
+    def save_device(self, cfg: Any) -> None:
+        self._save_config("devices", cfg)
+
+    def delete_device(self, device_id: str) -> bool:
+        return self._delete_config("devices", device_id)
+
+    def list_connectors(self) -> list[Any]:
+        from runpilot.config.schema import ConnectorConfig
+
+        return self._list_configs("connectors", ConnectorConfig)
+
+    def save_connector(self, cfg: Any) -> None:
+        self._save_config("connectors", cfg)
+
+    def delete_connector(self, connector_id: str) -> bool:
+        return self._delete_config("connectors", connector_id)
 
     @staticmethod
     def _row_to_asset(row: Any) -> Asset:

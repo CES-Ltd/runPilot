@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from enum import Enum
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import yaml
 from pydantic import BaseModel, Field, SecretStr, field_validator, model_validator
@@ -214,7 +214,32 @@ class WorkflowConfig(BaseModel):
 # ── AI config ─────────────────────────────────────────────────────
 
 
+class LLMProviderEndpoint(BaseModel):
+    """One LLM API endpoint — any vendor speaking a known API style.
+
+    api_style picks the wire dialect; base_url points it anywhere:
+    anthropic-style covers Anthropic + MiniMax (api.minimax.io/anthropic);
+    openai-style covers OpenAI, Azure Foundry serverless, Groq, DeepSeek,
+    vLLM, LM Studio; azure covers Azure OpenAI deployments; ollama is local.
+    """
+
+    id: str
+    api_style: Literal["anthropic", "openai", "azure", "ollama", "litellm"]
+    model: str
+    base_url: str | None = None
+    api_key_env: str | None = Field(
+        default=None, description="Env var NAME holding the key — never the key"
+    )
+    api_version: str | None = None  # azure deployments
+    temperature: float | None = None
+    max_tokens: int | None = None
+    timeout_s: float | None = None
+    extra_headers: dict[str, str] = Field(default_factory=dict)
+
+
 class LLMConfig(BaseModel):
+    # Legacy single-provider fields — still supported; synthesized into
+    # providers/chain when providers is empty.
     provider: LLMProvider = LLMProvider.litellm
     model: str = "phi3:mini"
     temperature: float = 0.1
@@ -223,6 +248,40 @@ class LLMConfig(BaseModel):
     fallback_to_cloud: bool = True
     cloud_provider: LLMProvider | None = None
     cloud_model: str | None = None
+
+    # Generic multi-provider config: ordered fallback chain of endpoints.
+    providers: list[LLMProviderEndpoint] = Field(default_factory=list)
+    chain: list[str] = Field(
+        default_factory=list,
+        description="Provider ids in fallback order (default: providers order)",
+    )
+
+    @model_validator(mode="after")
+    def _synthesize_and_validate(self) -> LLMConfig:
+        if not self.providers:
+            eps = [LLMProviderEndpoint(
+                id="local", api_style=self.provider.value, model=self.model,
+            )]
+            chain = ["local"]
+            if self.cloud_provider and self.cloud_model:
+                eps.append(LLMProviderEndpoint(
+                    id="cloud",
+                    api_style=self.cloud_provider.value,
+                    model=self.cloud_model,
+                ))
+                if self.fallback_to_cloud:
+                    chain.append("cloud")
+            self.providers = eps
+            self.chain = chain
+        ids = [p.id for p in self.providers]
+        if len(ids) != len(set(ids)):
+            raise ValueError("Duplicate LLM provider ids")
+        if not self.chain:
+            self.chain = ids
+        unknown = [c for c in self.chain if c not in ids]
+        if unknown:
+            raise ValueError(f"LLM chain references unknown providers: {unknown}")
+        return self
 
 
 class EmbeddingConfig(BaseModel):
@@ -284,6 +343,11 @@ class SecurityConfig(BaseModel):
     )
     plc_write_rate_limit: int = Field(
         default=5, description="Max writes/min/tag"
+    )
+    custom_code_enabled: bool = Field(
+        default=True,
+        description="Allow python_code workflow nodes (RestrictedPython "
+                    "sandbox; deploys still require manage_workflows)",
     )
 
 

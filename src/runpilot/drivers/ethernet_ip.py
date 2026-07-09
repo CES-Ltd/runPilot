@@ -151,11 +151,26 @@ class EtherNetIPDriver:
             return False
         return bool(getattr(self._plc, "connected", True))
 
+    async def browse(self) -> list[dict[str, str]]:
+        """Controller tag list via pycomm3 get_tag_list()."""
+        if not self._plc:
+            raise ConnectionError("not connected")
+        tags = await self._call(self._plc.get_tag_list)
+        out = []
+        for t in tags or []:
+            name = t.get("tag_name") if isinstance(t, dict) else str(t)
+            if not name:
+                continue
+            dt = t.get("data_type_name", "") if isinstance(t, dict) else ""
+            out.append({"address": name, "name": name.lower(),
+                        "data_type": str(dt)})
+        return out
+
     def get_capabilities(self) -> DriverCapabilities:
         return DriverCapabilities(
             supports_subscription=False,
             supports_write=True,
-            supports_browse=False,  # get_tag_list() exists — cheapest future browse
+            supports_browse=True,
             max_concurrent_reads=1,
             protocols=["ethernet_ip"],
         )

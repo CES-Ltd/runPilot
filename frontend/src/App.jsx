@@ -3,14 +3,25 @@ import { getSession, logout } from './api.js';
 import Login from './components/Login.jsx';
 import WorkflowList from './components/WorkflowList.jsx';
 import Editor from './components/Editor.jsx';
+import Devices from './components/Devices.jsx';
+import Users from './components/Users.jsx';
+import System from './components/System.jsx';
+
+const NAV = [
+  { key: 'workflows', label: 'Workflows' },
+  { key: 'devices', label: 'Devices' },
+  { key: 'users', label: 'Users', adminOnly: true },
+  { key: 'system', label: 'System' },
+];
 
 export default function App() {
   const [session, setSessionState] = useState(getSession());
-  // view: {name:'list'} | {name:'editor', id | null (new)}
-  const [view, setView] = useState({ name: 'list' });
+  // view: {name:'workflows'|'devices'|'users'|'system'} | {name:'editor', id}
+  const [view, setView] = useState({ name: 'workflows' });
 
   if (!session) return <Login onLogin={setSessionState} />;
   const readOnly = session.role === 'viewer';
+  const section = view.name === 'editor' ? 'workflows' : view.name;
 
   return (
     <>
@@ -18,13 +29,28 @@ export default function App() {
         <span className="brand">
           RUN<b>PILOT</b>
         </span>
-        <span className="micro">workflow builder</span>
+        <nav className="nav">
+          {NAV.filter((n) => !n.adminOnly || session.role === 'admin').map(
+            (n) => (
+              <button
+                key={n.key}
+                className={`navlink ${section === n.key ? 'active' : ''}`}
+                onClick={() => setView({ name: n.key })}
+              >
+                {n.label}
+              </button>
+            ),
+          )}
+        </nav>
         <span className="spacer" />
         <span className="micro">
           {session.username} · {session.role}
         </span>
         {view.name === 'editor' && (
-          <button className="ghost" onClick={() => setView({ name: 'list' })}>
+          <button
+            className="ghost"
+            onClick={() => setView({ name: 'workflows' })}
+          >
             ← Workflows
           </button>
         )}
@@ -38,19 +64,23 @@ export default function App() {
           Logout
         </button>
       </div>
-      {view.name === 'list' ? (
+      {view.name === 'workflows' && (
         <WorkflowList
           readOnly={readOnly}
           onOpen={(id, draft) => setView({ name: 'editor', id, draft })}
         />
-      ) : (
+      )}
+      {view.name === 'editor' && (
         <Editor
           workflowId={view.id}
           draft={view.draft}
           readOnly={readOnly}
-          onBack={() => setView({ name: 'list' })}
+          onBack={() => setView({ name: 'workflows' })}
         />
       )}
+      {view.name === 'devices' && <Devices readOnly={readOnly} />}
+      {view.name === 'users' && <Users />}
+      {view.name === 'system' && <System />}
     </>
   );
 }

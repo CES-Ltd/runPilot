@@ -202,6 +202,28 @@ workflows:
     destinations:
       - mqtt-out
     error_policy: skip_and_log
+  # Custom-code node example (RestrictedPython sandbox; gated by
+  # security.custom_code_enabled). Use "✨ Write with AI" in the builder
+  # to generate the body from a plain-English instruction.
+  # - id: derived-power
+  #   name: "Derived power"
+  #   sources: ["plc-modbus-01.current", "plc-modbus-01.voltage"]
+  #   transforms:
+  #     - id: calc
+  #       type: python_code
+  #       params:
+  #         code: |
+  #           def transform(readings, state):
+  #               volts = {r["tag_id"]: r["value"] for r in readings
+  #                        if r["tag_id"].endswith("voltage")}
+  #               for r in readings:
+  #                   if r["tag_id"].endswith("current"):
+  #                       v = volts.get(r["tag_id"].replace("current", "voltage"))
+  #                       if v is not None:
+  #                           r["value"] = round(r["value"] * v, 2)
+  #                           r["unit"] = "W"
+  #               return readings
+  #   destinations: [mqtt-out]
 
 # Pipeline settings
 pipeline:
@@ -216,6 +238,8 @@ pipeline:
 ai:
   enabled: true
   llm:
+    # Legacy single-provider style (still supported, auto-synthesized into
+    # the generic `providers`/`chain` below):
     provider: litellm
     model: "ollama/phi3:mini"
     temperature: 0.1
@@ -224,6 +248,33 @@ ai:
     fallback_to_cloud: true
     cloud_provider: anthropic
     cloud_model: "claude-haiku-4-5"  # API key via ANTHROPIC_API_KEY env var
+    #
+    # Generic multi-provider config — any vendor, any API style. `chain`
+    # is the fallback order; keys are ALWAYS env-var names, never literals.
+    # providers:
+    #   - id: minimax                 # Anthropic-compatible endpoint
+    #     api_style: anthropic
+    #     model: MiniMax-M2
+    #     base_url: https://api.minimax.io/anthropic
+    #     api_key_env: MINIMAX_API_KEY
+    #   - id: azure-foundry           # Azure AI Foundry / Azure OpenAI
+    #     api_style: azure
+    #     model: gpt-4o               # your deployment name
+    #     base_url: https://my-res.openai.azure.com
+    #     api_version: "2024-08-01-preview"
+    #     api_key_env: AZURE_OPENAI_KEY
+    #   - id: openai
+    #     api_style: openai
+    #     model: gpt-4o-mini
+    #     api_key_env: OPENAI_API_KEY
+    #   - id: vllm                    # any OpenAI-compatible server (vLLM, LM Studio, Groq…)
+    #     api_style: openai
+    #     model: qwen2.5:14b
+    #     base_url: http://10.0.0.5:8000/v1
+    #   - id: local
+    #     api_style: ollama
+    #     model: phi3:mini            # base_url defaults to localhost:11434
+    # chain: [minimax, azure-foundry, local]   # try in this order
   # AI agent (tool-calling chat + advisories)
   agent:
     enabled: true
@@ -245,7 +296,9 @@ security:
   auth_enabled: true
   session_ttl_s: 3600
   plc_write_enabled: false
+  plc_write_from_workflows: false   # allow plc:{device}.{tag} workflow sinks
   plc_write_rate_limit: 5
+  custom_code_enabled: true         # allow python_code workflow nodes
   audit_log_path: data/audit.db
 
 # Cloud sync

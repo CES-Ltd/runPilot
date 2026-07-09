@@ -100,7 +100,7 @@ def test_transforms_endpoint(wf_client):
     resp = client.get("/api/workflows/transforms", headers=_auth(client))
     assert resp.status_code == 200
     transforms = {t["type"]: t for t in resp.json()["transforms"]}
-    assert len(transforms) == 11
+    assert len(transforms) == 12
     assert any(p["name"] == "hi" for p in transforms["threshold_check"]["params"])
 
 

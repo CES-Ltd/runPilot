@@ -26,8 +26,7 @@ class FakeChatLLM(LLMService):
         self.script = list(script)
         self.calls: list[list[dict]] = []
 
-    async def _chat_provider(self, provider, model, messages, tools,
-                             temperature, max_tokens, timeout):
+    async def _chat_endpoint(self, ep, messages, tools, max_tokens):
         self.calls.append(messages)
         if not self.script:
             raise RuntimeError("script exhausted")

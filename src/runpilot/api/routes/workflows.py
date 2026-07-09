@@ -99,6 +99,19 @@ def _validate(cfg: WorkflowConfig, request: Request) -> str | None:
     unknown = sorted({t.type for t in cfg.transforms} - set(TRANSFORM_REGISTRY))
     if unknown:
         return f"Unknown transform types: {', '.join(unknown)}"
+    code_nodes = [t for t in cfg.transforms if t.type == "python_code"]
+    if code_nodes:
+        if not request.app.state.config.security.custom_code_enabled:
+            return "Custom code nodes are disabled (security.custom_code_enabled)"
+        from runpilot.workflow.transforms import compile_user_code
+
+        for t in code_nodes:
+            try:
+                compile_user_code(t.params.get("code", "") or "pass")
+            except ValueError:
+                pass  # missing transform() caught at runtime; allow drafts
+            except SyntaxError as e:
+                return f"Transform {t.id!r}: syntax error in code: {e}"
     ids = {t.id for t in cfg.transforms}
     bad_inputs = sorted({
         i for t in cfg.transforms for i in t.inputs if i not in ids

@@ -308,6 +308,37 @@ class OpcUaDriver:
         except Exception:
             return False
 
+    async def browse(
+        self, max_nodes: int = 500, max_depth: int = 4
+    ) -> list[dict[str, str]]:
+        """Walk the Objects folder collecting Variable nodes as tag
+        candidates: [{address, name}]."""
+        if not self._client or self._state != ConnectionState.CONNECTED:
+            raise ConnectionError("not connected")
+        out: list[dict[str, str]] = []
+
+        async def walk(node: Any, depth: int) -> None:
+            if depth > max_depth or len(out) >= max_nodes:
+                return
+            for child in await node.get_children():
+                if len(out) >= max_nodes:
+                    return
+                try:
+                    cls = await child.read_node_class()
+                    name = (await child.read_browse_name()).Name
+                    if cls == ua.NodeClass.Variable:
+                        out.append({
+                            "address": child.nodeid.to_string(),
+                            "name": name,
+                        })
+                    elif cls == ua.NodeClass.Object:
+                        await walk(child, depth + 1)
+                except Exception:  # noqa: S112 — skip unreadable nodes
+                    continue
+
+        await walk(self._client.get_objects_node(), 0)
+        return out
+
     def get_capabilities(self) -> DriverCapabilities:
         return DriverCapabilities(
             supports_subscription=True,

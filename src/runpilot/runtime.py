@@ -62,6 +62,19 @@ async def _connect_bus(config: RunPilotConfig) -> NATSBus:
     raise RuntimeError(f"Cannot reach NATS at {config.pipeline.nats_url}")
 
 
+def load_managed_config(config: RunPilotConfig, asset_db: AssetDB) -> None:
+    """Devices/connectors are browser-managed: seed the store from YAML
+    once, then the store is the source of truth (same rule as workflows)."""
+    if not asset_db.list_devices() and config.devices:
+        for d in config.devices:
+            asset_db.save_device(d)
+    if not asset_db.list_connectors() and config.connectors:
+        for c in config.connectors:
+            asset_db.save_connector(c)
+    config.devices = asset_db.list_devices()
+    config.connectors = asset_db.list_connectors()
+
+
 async def run(
     config: RunPilotConfig,
     api_host: str = "0.0.0.0",
@@ -69,6 +82,7 @@ async def run(
 ) -> None:
     asset_db = AssetDB()
     asset_db.connect()
+    load_managed_config(config, asset_db)
     ts_db = TimeSeriesDB()
     ts_db.connect()
     auth_db = AuthDB(session_ttl_s=config.security.session_ttl_s)
@@ -137,6 +151,7 @@ async def run(
         runner=runner,
         llm=llm,
         write_guard=write_guard,
+        recorder=recorder,
     )
     advisor = None
     if config.ai.enabled and config.ai.agent.proactive_advisories and app.state.llm:

@@ -103,11 +103,11 @@ async def test_rename():
 
 
 def test_registry_has_all():
-    assert len(TRANSFORM_REGISTRY) == 11
+    assert len(TRANSFORM_REGISTRY) == 12
     for name in [
         "unit_convert", "deadband_filter", "rolling_average", "aggregate",
         "threshold_check", "rate_of_change", "interpolate", "rename",
-        "expression", "anomaly_detect", "ai_analyze",
+        "expression", "anomaly_detect", "ai_analyze", "python_code",
     ]:
         assert name in TRANSFORM_REGISTRY
 

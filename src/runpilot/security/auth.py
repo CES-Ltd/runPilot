@@ -197,6 +197,23 @@ class AuthDB:
         )
         self.conn.commit()
 
+    def set_password(self, user_id: int, new_password: str) -> None:
+        self._validate_password(new_password)
+        pw_hash = bcrypt.hashpw(new_password.encode(), bcrypt.gensalt()).decode()
+        self.conn.execute(
+            "UPDATE users SET password_hash = ? WHERE id = ?",
+            (pw_hash, user_id),
+        )
+        self.conn.commit()
+        self.invalidate_user_sessions(user_id)
+
+    def set_role(self, user_id: int, role: Role) -> None:
+        self.conn.execute(
+            "UPDATE users SET role = ? WHERE id = ?", (role.value, user_id)
+        )
+        self.conn.commit()
+        self.invalidate_user_sessions(user_id)
+
     def invalidate_user_sessions(self, user_id: int) -> None:
         self.conn.execute(
             "DELETE FROM sessions WHERE user_id = ?", (user_id,)

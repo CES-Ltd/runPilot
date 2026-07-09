@@ -63,6 +63,43 @@ async def chat(request: Request) -> StreamingResponse | JSONResponse:
     return StreamingResponse(stream(), media_type="text/event-stream")
 
 
+@router.get(
+    "/providers",
+    dependencies=[Depends(require_permission(Permission.view_data))],
+)
+async def list_providers(request: Request) -> JSONResponse:
+    import os
+
+    cfg = request.app.state.config.ai.llm
+    return JSONResponse({
+        "chain": cfg.chain,
+        "providers": [
+            {
+                "id": p.id,
+                "api_style": p.api_style,
+                "model": p.model,
+                "base_url": p.base_url,
+                "key_present": (
+                    bool(os.environ.get(p.api_key_env)) if p.api_key_env else None
+                ),
+            }
+            for p in cfg.providers
+        ],
+    })
+
+
+@router.post(
+    "/providers/{provider_id}/test",
+    dependencies=[Depends(require_permission(Permission.manage_workflows))],
+)
+async def test_provider(request: Request, provider_id: str) -> JSONResponse:
+    llm = getattr(request.app.state, "llm", None)
+    if llm is None:
+        return JSONResponse({"detail": "AI disabled"}, status_code=503)
+    result = await llm.test_endpoint(provider_id)
+    return JSONResponse(result, status_code=200 if result["ok"] else 502)
+
+
 @router.post("/actions/{action_id}/confirm")
 async def confirm_action(request: Request, action_id: str) -> JSONResponse:
     pending = getattr(request.app.state, "pending_actions", None)
@@ -223,6 +260,156 @@ async def generate_workflow(request: Request) -> JSONResponse:
         {"detail": f"Could not generate a valid workflow: {last_error}"},
         status_code=422,
     )
+
+
+_CODE_SYSTEM = """You write Python for RunPilot python_code workflow nodes.
+
+CONTRACT — output ONLY Python code (no markdown fences, no prose) defining:
+    def transform(readings, state):
+        ...
+        return readings
+
+- readings: list[dict] with keys tag_id, device_id, value, timestamp
+  (unix seconds float), quality ("good"/"uncertain"/"bad"), unit.
+- state: dict persisted across batches — use for counters, buffers, etc.
+- Must return list[dict]. Attach an alarm by setting
+  r["alarm"] = {{"severity": "high", "message": "...", "threshold": 0.0}}.
+- Allowed imports ONLY: math, statistics, json, datetime, time, re,
+  collections, itertools, functools. No file, network, or OS access.
+
+For "expression" nodes instead output a single safe expression using the
+names: value, tag_id, device_id, timestamp, quality, unit.
+
+USER'S TAGS:
+{tags}"""
+
+
+@router.post(
+    "/generate-code",
+    dependencies=[Depends(require_permission(Permission.manage_workflows))],
+)
+async def generate_code(request: Request) -> JSONResponse:
+    """Instruction → code for a python_code/expression node param.
+    Compile-checked server-side; nothing executes until the user deploys."""
+    llm = getattr(request.app.state, "llm", None)
+    if llm is None:
+        return JSONResponse({"detail": "AI agent disabled"}, status_code=503)
+    body = await request.json()
+    instruction = str(body.get("instruction", "")).strip()
+    if not instruction:
+        return JSONResponse({"detail": "instruction required"}, status_code=400)
+    node_type = body.get("node_type", "python_code")
+    current = str(body.get("current_code", "")).strip()
+
+    system = _CODE_SYSTEM.format(tags=_generation_context(request)["tags"])
+    user = instruction
+    if current:
+        user += f"\n\nCurrent code to modify:\n{current}"
+    if node_type == "expression":
+        user += "\n\n(Target is an expression node — output one expression.)"
+    messages = [
+        {"role": "system", "content": system},
+        {"role": "user", "content": user},
+    ]
+
+    last_error = "unknown"
+    for _ in range(2):  # one retry with the compile error
+        result = await llm.chat(messages, max_tokens=1500)
+        if result.degraded:
+            return JSONResponse(
+                {"detail": "No LLM reachable — code generation needs a "
+                           "configured provider"},
+                status_code=503,
+            )
+        code = result.content.strip()
+        if code.startswith("```"):
+            code = code.strip("`")
+            code = code.split("\n", 1)[1] if "\n" in code else code
+            code = code.rsplit("```", 1)[0] if "```" in code else code
+        if node_type != "python_code":
+            return JSONResponse({"code": code.strip()})
+        try:
+            from runpilot.workflow.transforms import compile_user_code
+
+            compile_user_code(code)
+            return JSONResponse({"code": code})
+        except Exception as e:
+            last_error = str(e)
+            messages.append({"role": "assistant", "content": result.content})
+            messages.append({
+                "role": "user",
+                "content": f"That code failed to compile: {last_error}. "
+                           "Return corrected Python only.",
+            })
+    return JSONResponse(
+        {"detail": f"Could not generate valid code: {last_error}"},
+        status_code=422,
+    )
+
+
+_SUGGEST_TAGS_SYSTEM = """You clean up raw industrial PLC tag lists.
+
+Given raw tag addresses/names (from a PLC browse, CSV export, or manual
+dump), return ONLY a JSON array where each element is:
+{"address": "<original address, unchanged>",
+ "name": "<clean snake_case name, e.g. motor_temp>",
+ "unit": "<SI unit if inferable, else empty string>",
+ "description": "<one short sentence>"}
+
+Infer meaning from naming conventions (e.g. TT101 = temperature transmitter,
+N7:0 = integer file, DB100.DBW4 = data block word). Keep every input row.
+Do not invent addresses."""
+
+
+@router.post(
+    "/suggest-tags",
+    dependencies=[Depends(require_permission(Permission.modify_config))],
+)
+async def suggest_tags(request: Request) -> JSONResponse:
+    """Raw tag dump → LLM-cleaned names/units/descriptions. Review in the
+    tag editor before saving — nothing is applied here."""
+    import json as _json
+
+    llm = getattr(request.app.state, "llm", None)
+    if llm is None:
+        return JSONResponse({"detail": "AI agent disabled"}, status_code=503)
+    body = await request.json()
+    raw = body.get("tags") or body.get("csv") or ""
+    if isinstance(raw, list):
+        raw = _json.dumps(raw)
+    raw = str(raw).strip()
+    if not raw:
+        return JSONResponse({"detail": "tags or csv required"}, status_code=400)
+    context = str(body.get("context", "")).strip()
+
+    user = f"Raw tags:\n{raw[:8000]}"
+    if context:
+        user = f"Plant context: {context}\n\n{user}"
+    result = await llm.chat(
+        [
+            {"role": "system", "content": _SUGGEST_TAGS_SYSTEM},
+            {"role": "user", "content": user},
+        ],
+        max_tokens=2048,
+    )
+    if result.degraded:
+        return JSONResponse(
+            {"detail": "No LLM reachable"}, status_code=503
+        )
+    text = result.content
+    start, end = text.find("["), text.rfind("]")
+    if start < 0 or end <= start:
+        return JSONResponse(
+            {"detail": "model returned no tag array"}, status_code=422
+        )
+    try:
+        tags = _json.loads(text[start : end + 1])
+        assert isinstance(tags, list)
+    except Exception:
+        return JSONResponse(
+            {"detail": "model returned invalid JSON"}, status_code=422
+        )
+    return JSONResponse({"tags": tags})
 
 
 @router.get(

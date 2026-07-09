@@ -1,7 +1,72 @@
-import React from 'react';
+import React, { useState } from 'react';
+import { api } from '../api';
 
-function Field({ spec, value, onChange }) {
+function CodeField({ spec, value, onChange, nodeType }) {
+  const [instruction, setInstruction] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
   const v = value ?? spec.default ?? '';
+
+  const writeWithAI = async () => {
+    if (!instruction.trim() || busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      const resp = await api('/api/ai/generate-code', {
+        method: 'POST',
+        body: {
+          node_type: nodeType,
+          instruction,
+          current_code: v || undefined,
+        },
+      });
+      onChange(resp.code);
+      setInstruction('');
+    } catch (e) {
+      setError(e.message || 'generation failed');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="code-field">
+      <textarea
+        rows={10}
+        className="code-editor"
+        spellCheck={false}
+        placeholder={spec.description || ''}
+        value={v}
+        onChange={(e) => onChange(e.target.value)}
+      />
+      <div className="ai-code-row">
+        <input
+          placeholder="describe what the code should do…"
+          value={instruction}
+          onChange={(e) => setInstruction(e.target.value)}
+          onKeyDown={(e) => e.key === 'Enter' && writeWithAI()}
+        />
+        <button className="ghost" onClick={writeWithAI} disabled={busy}>
+          {busy ? '…' : '✨ Write with AI'}
+        </button>
+      </div>
+      {error && <div className="error micro">{error}</div>}
+    </div>
+  );
+}
+
+function Field({ spec, value, onChange, nodeType }) {
+  const v = value ?? spec.default ?? '';
+  if (spec.type === 'code') {
+    return (
+      <CodeField
+        spec={spec}
+        value={value}
+        onChange={onChange}
+        nodeType={nodeType}
+      />
+    );
+  }
   if (spec.type === 'select') {
     return (
       <select value={v} onChange={(e) => onChange(e.target.value)}>
@@ -128,6 +193,7 @@ export default function ParamPanel({
           <Field
             spec={p}
             value={node.data.params?.[p.name]}
+            nodeType={node.data.ttype}
             onChange={(v) =>
               !readOnly &&
               onParamsChange(node.id, { ...node.data.params, [p.name]: v })

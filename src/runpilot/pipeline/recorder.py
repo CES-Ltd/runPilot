@@ -25,8 +25,10 @@ class Recorder:
         self._flush_s = flush_interval_s
         self._buffer: deque[dict[str, Any]] = deque(maxlen=_MAX_BUFFER)
         self._task: asyncio.Task[None] | None = None
+        self.readings_total = 0
 
     async def on_reading(self, r: TagReading) -> None:
+        self.readings_total += 1
         self._buffer.append({
             "timestamp": r.timestamp_utc,
             "tag_id": r.tag_id,

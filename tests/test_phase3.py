@@ -374,3 +374,76 @@ def test_generate_workflow_degraded_llm_503(plc_client):
         headers=_auth(plc_client, "boss", "admin12345678!"),
     )
     assert resp.status_code == 503
+
+
+# ── code generator (Write with AI) ─────────────────────────────────
+
+def test_generate_code_compile_check_retries(plc_client):
+    from runpilot.ai.llm.provider import ChatResult
+    from tests.test_agent import FakeChatLLM
+
+    app = plc_client.app
+    good = (
+        "def transform(readings, state):\n"
+        "    for r in readings:\n"
+        "        r[\"value\"] = r[\"value\"] * 2\n"
+        "    return readings"
+    )
+    app.state.llm = FakeChatLLM(app.state.config.ai, [
+        ChatResult(content="def transform(readings state):\n    return"),
+        ChatResult(content=f"```python\n{good}\n```"),
+    ])
+    resp = plc_client.post(
+        "/api/ai/generate-code",
+        json={"node_type": "python_code", "instruction": "double the value"},
+        headers=_auth(plc_client, "boss", "admin12345678!"),
+    )
+    assert resp.status_code == 200
+    assert "def transform" in resp.json()["code"]
+    assert "```" not in resp.json()["code"]  # fences stripped
+    assert len(app.state.llm.calls) == 2  # compile error triggered retry
+
+
+def test_generate_code_expression_no_compile_check(plc_client):
+    from runpilot.ai.llm.provider import ChatResult
+    from tests.test_agent import FakeChatLLM
+
+    app = plc_client.app
+    app.state.llm = FakeChatLLM(app.state.config.ai, [
+        ChatResult(content="value * 1.8 + 32"),
+    ])
+    resp = plc_client.post(
+        "/api/ai/generate-code",
+        json={"node_type": "expression", "instruction": "c to f"},
+        headers=_auth(plc_client, "boss", "admin12345678!"),
+    )
+    assert resp.status_code == 200
+    assert resp.json()["code"] == "value * 1.8 + 32"
+
+
+def test_custom_code_deploy_gates(plc_client):
+    # syntax error rejected at deploy
+    bad_wf = {
+        "id": "code-wf", "name": "Code", "sources": ["d1.temp"],
+        "transforms": [{"id": "c", "type": "python_code",
+                        "params": {"code": "def transform(:"}}],
+        "destinations": [],
+    }
+    resp = plc_client.put(
+        "/api/workflows/code-wf", json={"config": bad_wf},
+        headers=_auth(plc_client, "boss", "admin12345678!"),
+    )
+    assert resp.status_code == 400
+    assert "syntax error" in resp.json()["detail"]
+    # kill-switch rejects any python_code node
+    plc_client.app.state.config.security.custom_code_enabled = False
+    ok_wf = {**bad_wf, "transforms": [{
+        "id": "c", "type": "python_code",
+        "params": {"code": "def transform(readings, state):\n    return readings"},
+    }]}
+    resp = plc_client.put(
+        "/api/workflows/code-wf", json={"config": ok_wf},
+        headers=_auth(plc_client, "boss", "admin12345678!"),
+    )
+    assert resp.status_code == 400
+    assert "custom_code_enabled" in resp.json()["detail"]

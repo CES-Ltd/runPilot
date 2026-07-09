@@ -1,8 +1,9 @@
-"""LLM provider with fallback chain."""
+"""LLM provider with a generic multi-endpoint fallback chain."""
 
 from __future__ import annotations
 
 import json
+import os
 import time
 from collections import OrderedDict
 from dataclasses import dataclass, field
@@ -11,22 +12,45 @@ from typing import Any
 
 import structlog
 
-from runpilot.config.schema import AIConfig
-from runpilot.config.schema import LLMProvider as LLMProviderEnum
+from runpilot.config.schema import AIConfig, LLMProviderEndpoint
 
 log = structlog.get_logger()
 
-# litellm speaks one dialect for every provider; prefix maps enum → model id
-_PROVIDER_PREFIX: dict[LLMProviderEnum, str] = {
-    LLMProviderEnum.ollama: "ollama/",
-    LLMProviderEnum.anthropic: "anthropic/",
-    LLMProviderEnum.openai: "openai/",
-    LLMProviderEnum.litellm: "",  # model already fully qualified
+# api_style → litellm model prefix; litellm style = passthrough
+_STYLE_PREFIX: dict[str, str] = {
+    "anthropic": "anthropic/",
+    "openai": "openai/",
+    "azure": "azure/",
+    "ollama": "ollama/",
+    "litellm": "",
 }
 
 
-def _litellm_model(provider: LLMProviderEnum, model: str) -> str:
-    return _PROVIDER_PREFIX.get(provider, "") + model
+def _is_local(ep: LLMProviderEndpoint) -> bool:
+    return ep.api_style == "ollama" or (
+        ep.api_style == "litellm" and ep.model.startswith("ollama/")
+    )
+
+
+def endpoint_kwargs(ep: LLMProviderEndpoint) -> dict[str, Any]:
+    """Map an endpoint config to litellm.acompletion kwargs."""
+    kwargs: dict[str, Any] = {
+        "model": _STYLE_PREFIX.get(ep.api_style, "") + ep.model,
+    }
+    if ep.base_url:
+        kwargs["api_base"] = ep.base_url
+    if ep.api_key_env:
+        key = os.environ.get(ep.api_key_env)
+        if not key:
+            raise RuntimeError(
+                f"LLM provider {ep.id!r}: env var {ep.api_key_env} not set"
+            )
+        kwargs["api_key"] = key
+    if ep.api_version:
+        kwargs["api_version"] = ep.api_version
+    if ep.extra_headers:
+        kwargs["extra_headers"] = dict(ep.extra_headers)
+    return kwargs
 
 
 @dataclass
@@ -91,6 +115,25 @@ class LLMService:
         self._last_use: float = 0
         self._loaded = False
 
+    def resolved_chain(self, cloud_first: bool = False) -> list[LLMProviderEndpoint]:
+        """Endpoints in fallback order; cloud_first floats remote APIs
+        ahead of local ones (agent turns — small local models are
+        unreliable tool-callers)."""
+        cfg = self.config.llm
+        by_id = {p.id: p for p in cfg.providers}
+        chain = [by_id[c] for c in cfg.chain]
+        if cloud_first:
+            chain = sorted(chain, key=_is_local)  # stable: remote, then local
+        return chain
+
+    def _params(self, ep: LLMProviderEndpoint, max_tokens: int | None = None):
+        cfg = self.config.llm
+        return (
+            ep.temperature if ep.temperature is not None else cfg.temperature,
+            ep.max_tokens or max_tokens or cfg.max_tokens,
+            ep.timeout_s or cfg.timeout_s,
+        )
+
     async def generate(
         self, prompt: str, context: dict[str, Any] | None = None
     ) -> str:
@@ -101,52 +144,46 @@ class LLMService:
 
         self._last_use = time.monotonic()
 
-        cfg = self.config.llm
-        try:
-            result = await self._call_provider(
-                cfg.provider, cfg.model, prompt, cfg.temperature,
-                cfg.max_tokens, cfg.timeout_s,
-            )
-            self._cache.put(cache_key, result)
-            return result
-        except Exception:
-            log.warning("local_llm_failed", provider=cfg.provider.value)
-
-        if cfg.fallback_to_cloud and cfg.cloud_provider and cfg.cloud_model:
+        for ep in self.resolved_chain():
             try:
-                result = await self._call_provider(
-                    cfg.cloud_provider, cfg.cloud_model, prompt,
-                    cfg.temperature, cfg.max_tokens, cfg.timeout_s,
-                )
+                result = await self._call_endpoint(ep, prompt)
                 self._cache.put(cache_key, result)
                 return result
-            except Exception:
-                log.warning("cloud_llm_failed")
+            except Exception as exc:
+                log.warning("llm_endpoint_failed", endpoint=ep.id,
+                            model=ep.model, error=str(exc))
 
         result = self._rule_based(prompt, context)
         self._cache.put(cache_key, result)
         return result
 
-    async def _call_provider(
-        self,
-        provider: LLMProviderEnum,
-        model: str,
-        prompt: str,
-        temperature: float,
-        max_tokens: int,
-        timeout: float,
-    ) -> str:
+    async def _call_endpoint(self, ep: LLMProviderEndpoint, prompt: str) -> str:
         import litellm  # lazy: fat import, only present with the [ai] extra
 
+        temperature, max_tokens, timeout = self._params(ep)
         resp = await litellm.acompletion(
-            model=_litellm_model(provider, model),
             messages=[{"role": "user", "content": prompt}],
             temperature=temperature,
             max_tokens=max_tokens,
             timeout=timeout,
             num_retries=1,
+            **endpoint_kwargs(ep),
         )
         return resp.choices[0].message.content or ""
+
+    async def test_endpoint(self, endpoint_id: str) -> dict[str, Any]:
+        """One tiny completion against a single endpoint — self-serve check."""
+        ep = next(
+            (p for p in self.config.llm.providers if p.id == endpoint_id), None
+        )
+        if ep is None:
+            return {"ok": False, "error": f"unknown provider {endpoint_id!r}"}
+        start = time.monotonic()
+        try:
+            await self._call_endpoint(ep, "Reply with the single word: ok")
+            return {"ok": True, "latency_ms": int((time.monotonic() - start) * 1000)}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
 
     # ── Tool-calling chat (agent runtime) ─────────────────────────
 
@@ -156,38 +193,20 @@ class LLMService:
         tools: list[dict[str, Any]] | None = None,
         max_tokens: int = 1024,
     ) -> ChatResult:
-        """Cloud-first chain: Claude → local model → rule-based floor.
-
-        Inverted order vs generate(): small local models are unreliable
-        tool-callers, so the cloud goes first for agent turns.
-        """
+        """Walk the endpoint chain (remote-first when agent.cloud_first),
+        landing on the rule-based floor when nothing is reachable."""
         self._last_use = time.monotonic()
-        cfg = self.config.llm
-        chain: list[tuple[LLMProviderEnum, str]] = []
-        cloud = (
-            (cfg.cloud_provider, cfg.cloud_model)
-            if cfg.cloud_provider and cfg.cloud_model
-            else None
-        )
-        local = (cfg.provider, cfg.model)
-        cloud_first = getattr(self.config, "agent", None)
-        cloud_first = cloud_first.cloud_first if cloud_first else True
-        if cloud and cloud_first:
-            chain = [cloud, local]
-        elif cloud:
-            chain = [local, cloud]
-        else:
-            chain = [local]
+        agent_cfg = getattr(self.config, "agent", None)
+        cloud_first = agent_cfg.cloud_first if agent_cfg else True
 
-        for provider, model in chain:
+        for ep in self.resolved_chain(cloud_first=cloud_first):
             try:
-                return await self._chat_provider(
-                    provider, model, messages, tools or [],
-                    cfg.temperature, max_tokens, cfg.timeout_s,
+                return await self._chat_endpoint(
+                    ep, messages, tools or [], max_tokens
                 )
-            except Exception:
-                log.warning("chat_provider_failed", provider=provider.value,
-                            model=model)
+            except Exception as exc:
+                log.warning("chat_endpoint_failed", endpoint=ep.id,
+                            model=ep.model, error=str(exc))
 
         last_user = next(
             (m["content"] for m in reversed(messages) if m.get("role") == "user"),
@@ -195,25 +214,23 @@ class LLMService:
         )
         return ChatResult(content=self._rule_based(last_user), degraded=True)
 
-    async def _chat_provider(
+    async def _chat_endpoint(
         self,
-        provider: LLMProviderEnum,
-        model: str,
+        ep: LLMProviderEndpoint,
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]],
-        temperature: float,
         max_tokens: int,
-        timeout: float,
     ) -> ChatResult:
         import litellm
 
+        temperature, max_tok, timeout = self._params(ep, max_tokens)
         kwargs: dict[str, Any] = {
-            "model": _litellm_model(provider, model),
             "messages": messages,
             "temperature": temperature,
-            "max_tokens": max_tokens,
+            "max_tokens": max_tok,
             "timeout": timeout,
             "num_retries": 1,
+            **endpoint_kwargs(ep),
         }
         if tools:
             kwargs["tools"] = tools

@@ -75,14 +75,49 @@ the YAML `workflows:` section seeds first boot.
 - **AI nodes**: `anomaly_detect` (statistical z-score/IQR per tag) and
   `ai_analyze` (cooldown-gated LLM analysis of batch stats, optionally
   raised as an info alarm).
-- **Code node**: `expression` — safe Python expressions (simpleeval) to
-  rewrite values and filter readings, e.g. `value * 1.8 + 32`.
+- **Code nodes**: `expression` — safe one-line Python (simpleeval) to
+  rewrite/filter, e.g. `value * 1.8 + 32`; `python_code` — full custom
+  `transform(readings, state)` logic in a RestrictedPython sandbox (import
+  whitelist, wall-clock timeout, `security.custom_code_enabled` kill-switch).
+  Both offer **✨ Write with AI**: describe the logic, get compile-checked code.
 - **PLC write-back**: `plc:{device}.{tag}` destinations, off by default —
   require `security.plc_write_enabled` + `plc_write_from_workflows`, a
   `writable` tag, deployer with the `plc_write` permission, and every write
   runs through WriteGuard's rate limit + audit.
 - **Generate with AI**: describe the workflow in a sentence; the copilot
   drafts a validated graph onto the canvas for review before deploy.
+
+## Self-service platform (no YAML editing needed)
+
+Everything is manageable from the browser; the YAML seeds first boot, then
+SQLite is the source of truth (hot-applied, no restart):
+
+- **Devices**: add/edit/delete PLCs with per-driver connection forms, a tag
+  table editor, **Test connection**, tag **browse** (OPC-UA / EtherNet-IP),
+  **CSV bulk import**, and an **AI tag mapper** that cleans cryptic addresses
+  (`N7:0`, `DB100.DBW4`) into readable names + units (`POST /api/ai/suggest-tags`).
+- **Connectors**: add/edit sinks from schema-driven forms; stop-and-recreate
+  on save.
+- **Users**: admin CRUD + role changes; self-service password change; last-admin
+  guards; everything audited.
+- **System**: live health (drivers, connectors, workflows, disk), Prometheus
+  `GET /metrics`, LLM provider list + one-click test, DB backup, config
+  export/import.
+
+## Generic LLM providers
+
+Any vendor, any API style, configured as an ordered fallback `chain` — keys
+are always env-var *names*, never literals:
+
+| `api_style` | Covers |
+|---|---|
+| `anthropic` | Anthropic, **MiniMax** (`api.minimax.io/anthropic`) |
+| `openai` | OpenAI, **Azure AI Foundry** serverless, Groq, DeepSeek, vLLM, LM Studio |
+| `azure` | Azure OpenAI / Foundry deployments (`api_version`) |
+| `ollama` | local models |
+
+The legacy single-provider fields still work (auto-synthesized). See the
+`llm.providers` / `llm.chain` example in [config/runpilot.yaml](config/runpilot.yaml).
 
 ## Output streams
 

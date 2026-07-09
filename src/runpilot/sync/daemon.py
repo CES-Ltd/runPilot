@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import sqlite3
@@ -12,6 +13,7 @@ from typing import Any
 import structlog
 
 from runpilot.config.schema import SyncConfig
+from runpilot.edge.bandwidth import BandwidthGovernor, Priority
 
 log = structlog.get_logger()
 
@@ -130,6 +132,9 @@ class SyncDaemon:
         self.config = config
         self.state = state
         self._running = False
+        self._governor = BandwidthGovernor(config.bandwidth_budget_bytes_hr)
+        self._mqtt_client: Any = None
+        self._http_client: Any = None
 
     async def sync_once(self) -> dict[str, Any]:
         batch = self.state.dequeue(batch_size=100)
@@ -153,7 +158,74 @@ class SyncDaemon:
         }
 
     async def _send(self, stream: str, payload: dict[str, Any]) -> bool:
-        raise NotImplementedError("Override in subclass or tests")
+        """Ship one queue item upstream per config.transport.
+
+        Alarms bypass the bandwidth budget (P0); everything else is
+        token-bucket governed. Returns False to leave the item queued
+        (store-and-forward retries next cycle).
+        """
+        body = json.dumps(payload).encode()
+        priority = (
+            Priority.P0_ALARM if stream == "alarms" else Priority.P1_AGGREGATED
+        )
+        if not self._governor.request(len(body), priority):
+            log.warning("sync.bandwidth_deferred", stream=stream)
+            return False
+        try:
+            if self.config.transport == "mqtt":
+                client = await self._mqtt()
+                await client.publish(f"runpilot/sync/{stream}", body, qos=1)
+                return True
+            # https: broker is a URL (or bare host → https://host/ingest)
+            url = self.config.broker
+            if not url.startswith("http"):
+                url = f"https://{url}:{self.config.port}/ingest"
+            resp = await self._http().post(
+                url, content=body,
+                headers={"Content-Type": "application/json",
+                         "X-RunPilot-Stream": stream},
+            )
+            return resp.status_code < 400
+        except Exception as exc:
+            log.warning("sync.send_failed", stream=stream, error=str(exc))
+            await self._reset_clients()
+            return False
+
+    async def _mqtt(self):
+        if self._mqtt_client is None:
+            import ssl
+
+            import aiomqtt
+
+            kwargs: dict[str, Any] = {
+                "hostname": self.config.broker, "port": self.config.port,
+            }
+            if self.config.tls:
+                kwargs["tls_context"] = ssl.create_default_context()
+            self._mqtt_client = aiomqtt.Client(**kwargs)
+            await self._mqtt_client.__aenter__()
+        return self._mqtt_client
+
+    def _http(self):
+        if self._http_client is None:
+            import httpx
+
+            self._http_client = httpx.AsyncClient(timeout=15.0)
+        return self._http_client
+
+    async def _reset_clients(self) -> None:
+        if self._mqtt_client is not None:
+            try:
+                await self._mqtt_client.__aexit__(None, None, None)
+            except Exception:  # noqa: S110 — best-effort teardown
+                pass
+            self._mqtt_client = None
+        if self._http_client is not None:
+            try:
+                await self._http_client.aclose()
+            except Exception:  # noqa: S110
+                pass
+            self._http_client = None
 
     async def start(self) -> None:
         self._running = True
@@ -161,11 +233,102 @@ class SyncDaemon:
 
     async def stop(self) -> None:
         self._running = False
+        await self._reset_clients()
         log.info("sync_daemon_stopped")
 
     @property
     def running(self) -> bool:
         return self._running
+
+
+def harvest_alarms(
+    state: SyncState, assets_db_path: str | Path = "data/assets.db"
+) -> int:
+    """Enqueue alarms created since the last cursor (delta sync)."""
+    path = Path(assets_db_path)
+    if not path.exists():
+        return 0
+    cursor = state.get_cursor("alarms")
+    since = cursor["last_synced_ts"] if cursor else ""
+    conn = sqlite3.connect(str(path))
+    conn.row_factory = sqlite3.Row
+    try:
+        rows = conn.execute(
+            "SELECT * FROM alarms WHERE created_at > ? "
+            "ORDER BY created_at LIMIT 500",
+            (since,),
+        ).fetchall()
+    finally:
+        conn.close()
+    for r in rows:
+        state.enqueue("alarms", dict(r))
+    if rows:
+        state.update_cursor("alarms", rows[-1]["created_at"])
+    return len(rows)
+
+
+async def _run(config_path: str) -> None:
+    from runpilot.config.schema import load_config
+
+    cfg = load_config(config_path)
+    state = SyncState()
+    state.connect()
+    daemon = SyncDaemon(cfg.sync, state)
+    await daemon.start()
+    if not cfg.sync.enabled:
+        log.info("sync.disabled", msg="sync.enabled=false — idling")
+
+    bus = None
+    if cfg.sync.enabled:
+        # self-feeding: aggregated readings straight off the bus
+        from runpilot.pipeline.bus import NATSBus
+
+        try:
+            bus = NATSBus(cfg.pipeline.nats_url)
+            await bus.connect()
+
+            async def _on_aggregated(reading: Any) -> None:
+                state.enqueue("aggregated", {
+                    "tag_id": reading.tag_id,
+                    "device_id": reading.device_id,
+                    "value": reading.value,
+                    "timestamp": reading.timestamp_utc.isoformat(),
+                    "quality": reading.quality.value,
+                    "unit": reading.unit,
+                })
+
+            await bus.subscribe("aggregated.>", _on_aggregated)
+        except Exception as exc:
+            log.warning("sync.nats_unavailable", error=str(exc))
+            bus = None
+
+    try:
+        while True:
+            if cfg.sync.enabled:
+                try:
+                    harvested = harvest_alarms(state)
+                    stats = await daemon.sync_once()
+                    if stats["synced"] or harvested:
+                        log.info("sync.cycle", harvested=harvested, **stats)
+                except Exception:
+                    log.exception("sync.cycle_error")
+            await asyncio.sleep(cfg.sync.sync_interval_s)
+    finally:
+        await daemon.stop()
+        if bus:
+            await bus.disconnect()
+        state.close()
+
+
+def main() -> None:
+    import os
+
+    asyncio.run(_run(os.environ.get("RUNPILOT_CONFIG",
+                                    "config/runpilot.yaml")))
+
+
+if __name__ == "__main__":
+    main()
 
 
 class BackupManager:

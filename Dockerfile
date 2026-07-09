@@ -12,14 +12,13 @@ RUN adduser --system --no-create-home runpilot
 
 WORKDIR /app
 COPY pyproject.toml .
-RUN pip install --no-cache-dir .
-
 COPY src/ src/
 COPY config/ config/
 COPY proto/ proto/
 COPY --from=fe /fe/dist src/runpilot/api/static
 
-RUN pip install --no-cache-dir . && \
+# [ai,streams] so the container matches the documented feature set
+RUN pip install --no-cache-dir '.[ai,streams]' && \
     python -m grpc_tools.protoc \
     -I proto --python_out=src/runpilot/proto_gen \
     proto/runpilot/telemetry/v1/telemetry.proto || true

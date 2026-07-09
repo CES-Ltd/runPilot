@@ -122,3 +122,76 @@ def test_backup_missing_source(tmp_path):
     mgr = BackupManager(tmp_path / "backups")
     with pytest.raises(FileNotFoundError):
         mgr.backup_sqlite(tmp_path / "nope.db")
+
+
+# ── Transport (_send) + alarm harvest ───────────────────────────────
+
+class _FakeHttp:
+    def __init__(self, status=200):
+        self.status = status
+        self.posts = []
+
+    async def post(self, url, content=None, headers=None):
+        self.posts.append({"url": url, "content": content, "headers": headers})
+        import types
+        return types.SimpleNamespace(status_code=self.status)
+
+    async def aclose(self):
+        pass
+
+
+@pytest.mark.asyncio
+async def test_send_https_transport(sync_state):
+    daemon = SyncDaemon(
+        SyncConfig(enabled=True, transport="https",
+                   broker="https://cloud.example.com/ingest"),
+        sync_state,
+    )
+    fake = _FakeHttp()
+    daemon._http_client = fake
+    ok = await daemon._send("aggregated", {"tag_id": "t1", "value": 1.0})
+    assert ok is True
+    assert fake.posts[0]["url"] == "https://cloud.example.com/ingest"
+    assert fake.posts[0]["headers"]["X-RunPilot-Stream"] == "aggregated"
+    # 500 → retryable False, item stays queued
+    daemon._http_client = _FakeHttp(status=500)
+    assert await daemon._send("aggregated", {"v": 1}) is False
+
+
+@pytest.mark.asyncio
+async def test_send_bandwidth_gates_p1_not_alarms(sync_state):
+    cfg = SyncConfig(enabled=True, transport="https", broker="https://x/i",
+                     bandwidth_budget_bytes_hr=1)  # ~empty bucket
+    daemon = SyncDaemon(cfg, sync_state)
+    daemon._governor._tokens = 0.0
+    daemon._http_client = _FakeHttp()
+    big = {"payload": "x" * 500}
+    assert await daemon._send("aggregated", big) is False  # P1 deferred
+    assert await daemon._send("alarms", big) is True       # P0 bypasses
+
+
+def test_harvest_alarms_cursor(tmp_path, sync_state):
+    from runpilot.sync.daemon import harvest_alarms
+
+    db = tmp_path / "assets.db"
+    conn = sqlite3.connect(db)
+    conn.execute(
+        "CREATE TABLE alarms (id TEXT PRIMARY KEY, tag_id TEXT, "
+        "device_id TEXT, severity TEXT, category TEXT, message TEXT, "
+        "trigger_value REAL, threshold REAL, state TEXT, created_at TEXT, "
+        "acknowledged_at TEXT, cleared_at TEXT)"
+    )
+    conn.execute(
+        "INSERT INTO alarms (id, tag_id, device_id, severity, category, "
+        "message, state, created_at) VALUES "
+        "('a1','t','d','high','process','m','active','2026-07-08T10:00:00')"
+    )
+    conn.commit()
+    conn.close()
+
+    assert harvest_alarms(sync_state, db) == 1
+    assert harvest_alarms(sync_state, db) == 0  # cursor advanced
+    items = sync_state.dequeue()
+    assert items[0]["stream"] == "alarms"
+    assert items[0]["payload"]["id"] == "a1"
+    assert harvest_alarms(sync_state, tmp_path / "missing.db") == 0

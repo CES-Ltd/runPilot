@@ -94,6 +94,42 @@ def _validate_plc_dest(dest: str, request: Request) -> str | None:
     return None
 
 
+def _sub_refs(config: WorkflowConfig) -> set[str]:
+    return {
+        t.params.get("workflow")
+        for t in config.transforms
+        if t.type == "run_workflow" and t.params.get("workflow")
+    }
+
+
+def _validate_orchestration(cfg: WorkflowConfig, request: Request) -> str | None:
+    """run_workflow nodes must select an existing workflow, never
+    themselves, and must not form a cycle across workflows."""
+    for t in cfg.transforms:
+        if t.type == "run_workflow" and not t.params.get("workflow"):
+            return f"Transform {t.id!r}: select a workflow to run"
+    store = request.app.state.asset_db
+    graph = {c.id: _sub_refs(c) for c, _ in store.list_workflows()}
+    graph[cfg.id] = _sub_refs(cfg)  # this deploy overrides the stored version
+    for ref in graph[cfg.id]:
+        if ref == cfg.id:
+            return f"run_workflow cannot invoke its own workflow ({ref!r})"
+        if ref not in graph:
+            return f"run_workflow references unknown workflow {ref!r}"
+    # DFS from the sub-refs; reaching cfg.id again means a cycle
+    seen: set[str] = set()
+    stack = list(graph[cfg.id])
+    while stack:
+        node = stack.pop()
+        if node == cfg.id:
+            return f"run_workflow would create a cycle back to {cfg.id!r}"
+        if node in seen:
+            continue
+        seen.add(node)
+        stack.extend(graph.get(node, ()))
+    return None
+
+
 def _validate(cfg: WorkflowConfig, request: Request) -> str | None:
     """Return an error message, or None if the workflow is deployable."""
     unknown = sorted({t.type for t in cfg.transforms} - set(TRANSFORM_REGISTRY))
@@ -132,7 +168,7 @@ def _validate(cfg: WorkflowConfig, request: Request) -> str | None:
                 return error
         elif dest not in known_dest:
             return f"Unknown destination: {dest}"
-    return None
+    return _validate_orchestration(cfg, request)
 
 
 @router.put(

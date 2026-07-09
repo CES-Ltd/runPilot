@@ -60,6 +60,7 @@ function EditorInner({ workflowId, draft, resume, readOnly, onBack }) {
   });
   const [palette, setPalette] = useState(null);
   const [schemas, setSchemas] = useState([]);
+  const [workflows, setWorkflows] = useState([]);
   const [selected, setSelected] = useState(null);
   const [studioNode, setStudioNode] = useState(null);
   const [menu, setMenu] = useState(null); // {node, x, y} right-click menu
@@ -75,12 +76,17 @@ function EditorInner({ workflowId, draft, resume, readOnly, onBack }) {
 
   useEffect(() => {
     (async () => {
-      const [pal, tf] = await Promise.all([
+      const [pal, tf, wfs] = await Promise.all([
         api('/api/palette'),
         api('/api/workflows/transforms'),
+        api('/api/workflows').catch(() => []),
       ]);
       setPalette(pal);
       setSchemas(tf.transforms);
+      // sub-workflows selectable in run_workflow nodes (exclude self)
+      setWorkflows((wfs || [])
+        .map((w) => ({ id: w.config.id, name: w.config.name }))
+        .filter((w) => w.id !== workflowId));
       if (resume?.data) {
         // resume an auto-saved checkpoint — exact canvas state; guard old/
         // malformed drafts (React Flow needs a position on every node)
@@ -412,6 +418,7 @@ function EditorInner({ workflowId, draft, resume, readOnly, onBack }) {
           onParamsChange={updateParams}
           onIdChange={updateTransformId}
           onOpenStudio={setStudioNode}
+          workflows={workflows}
           readOnly={readOnly}
         />
       </div>

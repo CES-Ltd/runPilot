@@ -159,11 +159,11 @@ async def test_loop_respects_iteration_cap(ctx):
     endless = ChatResult(content="", tool_calls=[
         ToolCall(id="1", name="get_asset_tree", args={}),
     ], raw_message={"role": "assistant", "content": "", "tool_calls": []})
-    llm = FakeChatLLM(_cfg(), [endless] * 20)
+    cap = ctx.config.ai.agent.max_tool_iterations
+    llm = FakeChatLLM(_cfg(), [endless] * (cap + 5))  # enough to hit the cap
     events = await _collect(run_agent(llm, reg, ctx, [
         {"role": "user", "content": "loop forever"},
     ]))
-    cap = ctx.config.ai.agent.max_tool_iterations
     assert sum(1 for e in events if e["type"] == "tool_call") == cap
     assert events[-1]["type"] == "done"
 

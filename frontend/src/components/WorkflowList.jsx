@@ -39,6 +39,13 @@ export default function WorkflowList({ onOpen, readOnly }) {
     }
   }
 
+  function duplicate(wf) {
+    onOpen(null, {
+      config: { ...wf.config, id: '', name: `${wf.config.name} (copy)` },
+      ui: wf.ui || {},
+    });
+  }
+
   async function resumeDraft(d) {
     try {
       const full = await api(`/api/drafts/${d.key}`);
@@ -174,6 +181,7 @@ export default function WorkflowList({ onOpen, readOnly }) {
             </button>
             {!readOnly && (
               <>
+                <button onClick={() => duplicate(wf)}>Duplicate</button>
                 <button onClick={() => toggle(wf)}>
                   {wf.config.enabled ? 'Disable' : 'Enable'}
                 </button>

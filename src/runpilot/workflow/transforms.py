@@ -607,6 +607,45 @@ async def ai_analyze(
     return readings
 
 
+# Orchestration: recursion guard shared across nested run_workflow calls in
+# one execution (a ContextVar is per-async-task, so parallel branches each
+# carry their own depth). Deploy-time cycle detection is the primary guard;
+# this is the runtime backstop.
+_WF_DEPTH: Any = __import__("contextvars").ContextVar("wf_depth", default=0)
+_MAX_WF_DEPTH = 8
+
+
+async def run_workflow(
+    readings: list[dict[str, Any]], params: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """Invoke another workflow's transform chain on these readings and return
+    its output — the primitive for orchestration. Chain nodes for series,
+    branch them for parallel. Only the referenced workflow's *transforms*
+    run; routing to sinks stays with the calling workflow's destinations.
+
+    The engine deep-copies its input, so parallel branches sharing readings
+    don't interfere.
+    """
+    services = params.get("_services") or {}
+    provider = services.get("workflows")
+    wf_id = params.get("workflow")
+    if not provider or not wf_id:
+        return readings
+    depth = _WF_DEPTH.get()
+    if depth >= _MAX_WF_DEPTH:
+        log.warning("run_workflow.max_depth", workflow=wf_id, depth=depth)
+        return readings
+    engine = provider.get(wf_id)
+    if engine is None:
+        log.warning("run_workflow.unknown", workflow=wf_id)
+        return readings
+    token = _WF_DEPTH.set(depth + 1)
+    try:
+        return await engine.execute(readings)
+    finally:
+        _WF_DEPTH.reset(token)
+
+
 TRANSFORM_REGISTRY: dict[str, Any] = {
     "unit_convert": unit_convert,
     "deadband_filter": deadband_filter,
@@ -623,6 +662,7 @@ TRANSFORM_REGISTRY: dict[str, Any] = {
     "spc_xbar_r": spc_xbar_r,
     "spc_ewma": spc_ewma,
     "spc_cpk": spc_cpk,
+    "run_workflow": run_workflow,
 }
 
 _SEVERITIES = ["critical", "high", "medium", "low", "info"]
@@ -774,6 +814,16 @@ TRANSFORM_SCHEMAS: dict[str, dict[str, Any]] = {
             {"name": "interval_s", "type": "number", "default": 300},
             {"name": "raise_alarm", "type": "select",
              "options": ["false", "true"], "default": "false"},
+        ],
+    },
+    "run_workflow": {
+        "label": "Run Workflow",
+        "description": "Invoke another workflow's transform chain on these "
+                       "readings — chain nodes in series or branch them for "
+                       "parallel orchestration",
+        "params": [
+            {"name": "workflow", "type": "workflow_ref", "required": True,
+             "description": "the sub-workflow to invoke"},
         ],
     },
 }

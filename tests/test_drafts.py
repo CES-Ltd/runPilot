@@ -49,7 +49,10 @@ def client(tmp_path):
 
 
 def _auth(c, user="eng", pw="engineer12345!"):
-    return {"Authorization": f"Bearer {c.post('/login', json={'username': user, 'password': pw}).json()['token']}"}
+    token = c.post(
+        "/login", json={"username": user, "password": pw}
+    ).json()["token"]
+    return {"Authorization": f"Bearer {token}"}
 
 
 def test_draft_crud_and_list(client):

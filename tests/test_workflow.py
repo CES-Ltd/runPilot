@@ -103,12 +103,12 @@ async def test_rename():
 
 
 def test_registry_has_all():
-    assert len(TRANSFORM_REGISTRY) == 15
+    assert len(TRANSFORM_REGISTRY) == 16
     for name in [
         "unit_convert", "deadband_filter", "rolling_average", "aggregate",
         "threshold_check", "rate_of_change", "interpolate", "rename",
         "expression", "anomaly_detect", "ai_analyze", "python_code",
-        "spc_xbar_r", "spc_ewma", "spc_cpk",
+        "spc_xbar_r", "spc_ewma", "spc_cpk", "run_workflow",
     ]:
         assert name in TRANSFORM_REGISTRY
 
@@ -214,3 +214,60 @@ async def test_workflow_start_stop():
     assert engine.running
     await engine.stop()
     assert not engine.running
+
+
+# ── orchestration: run_workflow ─────────────────────────────────────
+
+@pytest.mark.asyncio
+async def test_run_workflow_transform_and_depth_guard():
+    from runpilot.config.schema import WorkflowConfig
+    from runpilot.workflow.engine import WorkflowEngine
+    from runpilot.workflow.transforms import _MAX_WF_DEPTH, _WF_DEPTH, run_workflow
+
+    sub = WorkflowEngine(WorkflowConfig(id="sub", name="sub", transforms=[
+        {"id": "x2", "type": "unit_convert", "params": {"factor": 2.0}}]))
+    prov = {"sub": sub}
+    r = [{"tag_id": "t", "value": 10.0, "device_id": "d"}]
+
+    out = await run_workflow(r, {"workflow": "sub", "_services": {"workflows": prov}})
+    assert out[0]["value"] == 20.0
+    # unknown ref, no provider, no wf_id → passthrough
+    assert await run_workflow(r, {"workflow": "x", "_services": {"workflows": {}}}) == r
+    assert await run_workflow(r, {"_services": {"workflows": prov}}) == r
+    # recursion backstop
+    token = _WF_DEPTH.set(_MAX_WF_DEPTH)
+    try:
+        assert await run_workflow(
+            r, {"workflow": "sub", "_services": {"workflows": prov}}) == r
+    finally:
+        _WF_DEPTH.reset(token)
+
+
+@pytest.mark.asyncio
+async def test_orchestration_series_and_parallel():
+    from runpilot.config.schema import WorkflowConfig
+    from runpilot.workflow.engine import WorkflowEngine
+
+    a = WorkflowEngine(WorkflowConfig(id="a", name="a", transforms=[
+        {"id": "x2", "type": "unit_convert", "params": {"factor": 2.0}}]))
+    b = WorkflowEngine(WorkflowConfig(id="b", name="b", transforms=[
+        {"id": "p10", "type": "unit_convert", "params": {"offset": 10.0}}]))
+    prov = {"a": a, "b": b}
+    r = [{"tag_id": "t", "value": 5.0, "device_id": "d"}]
+
+    # series: run a, then b on a's output → (5*2)+10 = 20
+    series = WorkflowEngine(WorkflowConfig(id="s", name="s", transforms=[
+        {"id": "ca", "type": "run_workflow", "params": {"workflow": "a"}},
+        {"id": "cb", "type": "run_workflow", "params": {"workflow": "b"},
+         "inputs": ["ca"]},
+    ]), services={"workflows": prov})
+    out = await series.execute(r)
+    assert out[0]["value"] == 20.0
+
+    # parallel branches merge (both read the source independently)
+    par = WorkflowEngine(WorkflowConfig(id="par", name="par", transforms=[
+        {"id": "ca", "type": "run_workflow", "params": {"workflow": "a"}},
+        {"id": "cb", "type": "run_workflow", "params": {"workflow": "b"}},
+    ]), services={"workflows": prov})
+    vals = sorted(x["value"] for x in await par.execute(r))
+    assert vals == [10.0, 15.0]  # 5*2 and 5+10, isolated copies

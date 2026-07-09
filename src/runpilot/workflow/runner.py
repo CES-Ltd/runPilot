@@ -62,6 +62,19 @@ class _Slot:
     raise_times: dict[str, list[float]] = field(default_factory=dict)
 
 
+class _EngineProvider:
+    """Live view of deployed workflow engines, keyed by id — the resolver
+    behind the run_workflow orchestration transform. Resolves against the
+    runner's current slots so hot-reloaded sub-workflows are picked up."""
+
+    def __init__(self, runner: WorkflowRunner) -> None:
+        self._runner = runner
+
+    def get(self, workflow_id: str) -> WorkflowEngine | None:
+        slot = self._runner._slots.get(workflow_id)
+        return slot.engine if slot else None
+
+
 def _to_dict(r: TagReading) -> dict[str, Any]:
     return {
         "tag_id": r.tag_id,
@@ -90,11 +103,13 @@ class WorkflowRunner:
         self._asset_db = asset_db
         self._connectors = connectors
         self._window = batch_window_s
-        self._services = services or {}
+        self._services = dict(services or {})
         self._config = config
         self._driver_manager = driver_manager
         self._write_guard = write_guard
         self._slots: dict[str, _Slot] = {}
+        # orchestration: run_workflow transforms resolve sub-engines here
+        self._services["workflows"] = _EngineProvider(self)
 
     async def start(self, seed: list[WorkflowConfig] | None = None) -> None:
         """Load workflows from the store; seed from config on first boot."""

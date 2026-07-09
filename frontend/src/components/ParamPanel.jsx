@@ -52,8 +52,19 @@ function CodeField({ params, onParams, onOpenStudio, readOnly }) {
   );
 }
 
-function Field({ spec, value, onChange, nodeType }) {
+function Field({ spec, value, onChange, nodeType, workflows }) {
   const v = value ?? spec.default ?? '';
+  if (spec.type === 'workflow_ref') {
+    const opts = workflows || [];
+    return (
+      <select value={v} onChange={(e) => onChange(e.target.value)}>
+        <option value="">— select a workflow —</option>
+        {opts.map((w) => (
+          <option key={w.id} value={w.id}>{w.name} ({w.id})</option>
+        ))}
+      </select>
+    );
+  }
   if (spec.type === 'select') {
     return (
       <select value={v} onChange={(e) => onChange(e.target.value)}>
@@ -114,6 +125,7 @@ export default function ParamPanel({
   onParamsChange,
   onIdChange,
   onOpenStudio,
+  workflows,
   readOnly,
 }) {
   if (!node || node.type !== 'transform') {
@@ -192,6 +204,7 @@ export default function ParamPanel({
               spec={p}
               value={node.data.params?.[p.name]}
               nodeType={node.data.ttype}
+              workflows={workflows}
               onChange={(v) =>
                 !readOnly &&
                 onParamsChange(node.id, { ...node.data.params, [p.name]: v })

@@ -100,7 +100,7 @@ def test_transforms_endpoint(wf_client):
     resp = client.get("/api/workflows/transforms", headers=_auth(client))
     assert resp.status_code == 200
     transforms = {t["type"]: t for t in resp.json()["transforms"]}
-    assert len(transforms) == 15
+    assert len(transforms) == 16
     assert any(p["name"] == "hi" for p in transforms["threshold_check"]["params"])
 
 
@@ -338,3 +338,64 @@ async def test_anomaly_alarm_category_queryable_feed(tmp_path):
                       headers=h).json() == []
     for db in (asset_db, ts_db, auth_db, audit):
         db.close()
+
+
+# ── orchestration deploy validation ─────────────────────────────────
+
+SUB = {
+    "id": "sub-wf", "name": "Sub", "sources": [],
+    "transforms": [{"id": "avg", "type": "rolling_average",
+                    "params": {"window_size": 2}}],
+    "destinations": [],
+}
+
+
+def _deploy(client, wf_id, cfg):
+    return client.put(f"/api/workflows/{wf_id}",
+                      json={"config": cfg}, headers=_auth(client))
+
+
+def test_orchestration_deploy_and_guards(wf_client):
+    client, *_ = wf_client
+    assert _deploy(client, "sub-wf", SUB).status_code == 200
+
+    parent = {"id": "parent-wf", "name": "Parent", "sources": ["d1.temp-1"],
+              "transforms": [{"id": "call", "type": "run_workflow",
+                              "params": {"workflow": "sub-wf"}}],
+              "destinations": []}
+    assert _deploy(client, "parent-wf", parent).status_code == 200
+
+    # unknown ref
+    bad = {**parent, "transforms": [{"id": "call", "type": "run_workflow",
+                                     "params": {"workflow": "ghost"}}]}
+    r = _deploy(client, "parent-wf", bad)
+    assert r.status_code == 400 and "unknown workflow" in r.json()["detail"]
+
+    # empty ref
+    empty = {**parent, "transforms": [{"id": "call", "type": "run_workflow",
+                                       "params": {}}]}
+    r = _deploy(client, "parent-wf", empty)
+    assert r.status_code == 400 and "select a workflow" in r.json()["detail"]
+
+    # self reference
+    selfref = {"id": "loop-wf", "name": "Loop", "sources": ["d1.temp-1"],
+               "transforms": [{"id": "c", "type": "run_workflow",
+                               "params": {"workflow": "loop-wf"}}],
+               "destinations": []}
+    r = _deploy(client, "loop-wf", selfref)
+    assert r.status_code == 400 and "own workflow" in r.json()["detail"]
+
+
+def test_orchestration_cycle_rejected(wf_client):
+    client, *_ = wf_client
+    _deploy(client, "sub-wf", SUB)
+    parent = {"id": "parent-wf", "name": "Parent", "sources": ["d1.temp-1"],
+              "transforms": [{"id": "call", "type": "run_workflow",
+                              "params": {"workflow": "sub-wf"}}],
+              "destinations": []}
+    assert _deploy(client, "parent-wf", parent).status_code == 200
+    # now make sub invoke parent → cycle
+    cyclic = {**SUB, "transforms": [{"id": "c", "type": "run_workflow",
+                                     "params": {"workflow": "parent-wf"}}]}
+    r = _deploy(client, "sub-wf", cyclic)
+    assert r.status_code == 400 and "cycle" in r.json()["detail"]

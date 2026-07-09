@@ -330,6 +330,7 @@ ai:
   agent:
     enabled: true
     cloud_first: false  # demo uses the selected Ollama model for chat too
+    max_tool_iterations: 25  # generous — cloud models rarely need a limit
 
 # alarm operations: auto-clear after 3 in-range batches, flood cap 6/min,
 # unacked high alarms escalate to critical after 10 min

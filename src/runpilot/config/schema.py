@@ -426,7 +426,7 @@ class AnomalyConfig(BaseModel):
 class AgentConfig(BaseModel):
     enabled: bool = True
     cloud_first: bool = True  # tool-calling chain order (cloud → local → rules)
-    max_tool_iterations: int = 5
+    max_tool_iterations: int = 25  # generous; cloud models rarely need many
     max_history_messages: int = 12
     max_tool_result_chars: int = 4000
     pending_action_ttl_s: int = 300

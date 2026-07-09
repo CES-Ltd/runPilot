@@ -295,6 +295,7 @@ class WorkflowConfig(BaseModel):
 class CodeCell(BaseModel):
     id: str
     source: str = ""
+    cell_type: Literal["code", "markdown"] = "code"
 
 
 class CodeModule(BaseModel):

@@ -176,3 +176,82 @@ def test_python_code_schema_has_stub_default(code_client):
     pc = next(t for t in tf["transforms"] if t["type"] == "python_code")
     code_param = next(p for p in pc["params"] if p["name"] == "code")
     assert "def transform" in code_param["default"]
+
+
+# ── .ipynb export / import + markdown cells ─────────────────────────
+
+def test_ipynb_roundtrip_pure():
+    from runpilot.config.schema import CodeCell
+    from runpilot.workflow.ipynb import from_ipynb, to_ipynb
+
+    cells = [
+        CodeCell(id="a", source="# Intro\nSome **text**.", cell_type="markdown"),
+        CodeCell(id="b", source="x = 1\nx + 1", cell_type="code"),
+    ]
+    nb = to_ipynb(cells, "My Notebook")
+    assert nb["nbformat"] == 4
+    assert nb["cells"][0]["cell_type"] == "markdown"
+    assert nb["cells"][1]["cell_type"] == "code"
+    assert nb["cells"][1]["outputs"] == []            # valid nbformat code cell
+    assert "execution_count" in nb["cells"][1]
+    assert nb["metadata"]["kernelspec"]["name"] == "python3"
+    # source stored as list-of-lines; round-trips back to the same text
+    back = from_ipynb(nb)
+    assert back[0]["cell_type"] == "markdown"
+    assert back[0]["source"] == "# Intro\nSome **text**."
+    assert back[1]["source"] == "x = 1\nx + 1"
+
+
+def test_ipynb_accepts_string_source_and_raw():
+    from runpilot.workflow.ipynb import from_ipynb
+
+    nb = {"cells": [
+        {"cell_type": "code", "source": "print(1)"},          # str source
+        {"cell_type": "markdown", "source": ["a\n", "b"]},     # list source
+        {"cell_type": "raw", "source": "raw text"},            # → markdown
+    ]}
+    cells = from_ipynb(nb)
+    assert cells[0]["source"] == "print(1)" and cells[0]["cell_type"] == "code"
+    assert cells[1]["source"] == "a\nb"
+    assert cells[2]["cell_type"] == "markdown"
+
+
+def test_ipynb_rejects_non_notebook():
+    from runpilot.workflow.ipynb import from_ipynb
+
+    with pytest.raises(ValueError, match="not a Jupyter notebook"):
+        from_ipynb({"foo": "bar"})
+
+
+def test_export_endpoint(code_client):
+    client, *_ = code_client
+    h = _auth(client)
+    client.put("/api/code/nb1", json={"config": {
+        "name": "NB One",
+        "cells": [{"id": "c1", "source": "## Title", "cell_type": "markdown"},
+                  {"id": "c2", "source": "1+1", "cell_type": "code"}],
+    }}, headers=h)
+    r = client.get("/api/code/nb1/ipynb", headers=h)
+    assert r.status_code == 200
+    assert r.headers["content-type"].startswith("application/x-ipynb+json")
+    assert "nb1.ipynb" in r.headers["content-disposition"]
+    import json as _json
+    nb = _json.loads(r.text)
+    assert nb["nbformat"] == 4 and len(nb["cells"]) == 2
+
+
+def test_import_endpoint(code_client):
+    client, *_ = code_client
+    h = _auth(client)
+    nb = {"cells": [
+        {"cell_type": "markdown", "source": "# Hi"},
+        {"cell_type": "code", "source": "print('x')"},
+    ], "metadata": {"runpilot": {"name": "Imported"}}, "nbformat": 4}
+    r = client.post("/api/code/import", json={"ipynb": nb}, headers=h)
+    assert r.status_code == 200
+    body = r.json()
+    assert body["name"] == "Imported"
+    assert [c["cell_type"] for c in body["cells"]] == ["markdown", "code"]
+    # garbage rejected
+    assert client.post("/api/code/import", json={"ipynb": {"x": 1}},
+                       headers=h).status_code == 400

@@ -598,3 +598,12 @@ table.tags input { width: 100%; font-size: 11px; padding: 3px 5px; }
   padding-left: 20px; display: flex; flex-direction: column; gap: 4px; }
 .tips-list code { font-family: var(--mono); font-size: 0.9em; color: var(--blue);
   background: rgba(255,255,255,0.05); padding: 1px 5px; border-radius: 4px; }
+
+/* ── Notebook markdown (text) cells ── */
+.md-cell .nb-gutter { background: rgba(88,166,255,0.05); }
+.md-editor { width: 100%; min-height: 70px; font-family: var(--mono);
+  font-size: 13px; line-height: 1.5; resize: vertical; border: none;
+  background: transparent; padding: 8px; }
+.md-editor:focus { box-shadow: none; }
+.md-rendered { padding: 8px 10px; cursor: text; min-height: 32px; }
+.nb-add { gap: 8px; align-self: flex-start; }

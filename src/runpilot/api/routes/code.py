@@ -64,6 +64,52 @@ async def get_module(request: Request, module_id: str) -> JSONResponse:
     return JSONResponse(m.model_dump(mode="json"))
 
 
+@router.get(
+    "/{module_id}/ipynb",
+    dependencies=[Depends(require_permission(Permission.view_data))],
+)
+async def export_ipynb(request: Request, module_id: str):
+    """Download a module as a standard Jupyter notebook (opens in Jupyter,
+    JupyterLab, VS Code, Colab)."""
+    from fastapi.responses import Response
+
+    from runpilot.workflow.ipynb import to_ipynb
+
+    m = request.app.state.asset_db.get_code_module(module_id)
+    if m is None:
+        return JSONResponse({"detail": "not found"}, status_code=404)
+    nb = to_ipynb(m.cells or [], m.name)
+    import json
+
+    return Response(
+        content=json.dumps(nb, indent=1),
+        media_type="application/x-ipynb+json",
+        headers={"Content-Disposition": f'attachment; filename="{module_id}.ipynb"'},
+    )
+
+
+@router.post(
+    "/import",
+    dependencies=[Depends(require_permission(Permission.manage_workflows))],
+)
+async def import_ipynb(request: Request) -> JSONResponse:
+    """Parse an uploaded .ipynb into cells (not saved — the studio loads
+    them for review, then Save to repository)."""
+    from runpilot.workflow.ipynb import from_ipynb
+
+    body = await request.json()
+    nb = body.get("ipynb", body)
+    try:
+        cells = from_ipynb(nb)
+    except ValueError as e:
+        return JSONResponse({"detail": str(e)}, status_code=400)
+    name = ""
+    meta = nb.get("metadata", {}) if isinstance(nb, dict) else {}
+    if isinstance(meta.get("runpilot"), dict):
+        name = meta["runpilot"].get("name", "")
+    return JSONResponse({"cells": cells, "name": name})
+
+
 @router.put(
     "/{module_id}",
     dependencies=[Depends(require_permission(Permission.manage_workflows))],

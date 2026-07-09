@@ -2,6 +2,9 @@ import React, { useEffect, useRef, useState } from 'react';
 import CodeMirror from '@uiw/react-codemirror';
 import { python } from '@codemirror/lang-python';
 import { api } from '../api.js';
+import Markdown from './Markdown.jsx';
+
+const cellType = (c) => (c.cell_type === 'markdown' ? 'markdown' : 'code');
 
 /* Code Studio — an industrial, Colab-style notebook over the sandboxed
    /api/code/run kernel. Develop and test custom-code nodes against real
@@ -118,8 +121,47 @@ function Output({ out }) {
   );
 }
 
-function Cell({
-  cell, index, running, out, onChange, onRun, onDelete, onMove,
+function MarkdownCell({ cell, index, onChange, onDelete, onMove, onType }) {
+  const [editing, setEditing] = useState(!cell.source.trim());
+  return (
+    <div className="nb-cell md-cell">
+      <div className="nb-gutter">
+        <button className="nb-run" title="Render (Shift+Enter)"
+          onClick={() => setEditing(false)}>✓</button>
+        <span className="nb-idx">md</span>
+      </div>
+      <div className="nb-body">
+        {editing ? (
+          <textarea className="md-editor" autoFocus value={cell.source}
+            placeholder="write notes in markdown… (Shift+Enter to render)"
+            onChange={(e) => onChange(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && e.shiftKey) {
+                e.preventDefault(); setEditing(false);
+              }
+            }}
+            onBlur={() => cell.source.trim() && setEditing(false)} />
+        ) : (
+          <div className="md-rendered" onDoubleClick={() => setEditing(true)}
+            title="double-click to edit">
+            {cell.source.trim()
+              ? <Markdown>{cell.source}</Markdown>
+              : <span className="micro">empty text cell — double-click to edit</span>}
+          </div>
+        )}
+        <div className="nb-cell-tools">
+          <button className="ghost" onClick={() => onType('code')}>→ code</button>
+          <button className="ghost" title="move up" onClick={() => onMove(-1)}>↑</button>
+          <button className="ghost" title="move down" onClick={() => onMove(1)}>↓</button>
+          <button className="ghost danger" title="delete cell" onClick={onDelete}>×</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function CodeCellView({
+  cell, index, running, out, onChange, onRun, onDelete, onMove, onType,
   onView, onFocus,
 }) {
   const [aiOpen, setAiOpen] = useState(!cell.source.trim());
@@ -172,6 +214,8 @@ function Cell({
           <button className="ghost" onClick={() => setAiOpen((o) => !o)}>
             ✨ Assistant
           </button>
+          <button className="ghost" title="convert to text cell"
+            onClick={() => onType('markdown')}>→ text</button>
           <button className="ghost" title="move up" onClick={() => onMove(-1)}>↑</button>
           <button className="ghost" title="move down" onClick={() => onMove(1)}>↓</button>
           <button className="ghost danger" title="delete cell" onClick={onDelete}>×</button>
@@ -190,6 +234,16 @@ function Cell({
       </div>
     </div>
   );
+}
+
+// dispatcher — separate child components keep hooks stable across type toggles
+function Cell(props) {
+  return cellType(props.cell) === 'markdown'
+    ? (
+      <MarkdownCell cell={props.cell} index={props.index}
+        onChange={props.onChange} onDelete={props.onDelete}
+        onMove={props.onMove} onType={props.onType} />
+    ) : <CodeCellView {...props} />;
 }
 
 const nbSlug = (s) =>
@@ -249,13 +303,14 @@ export default function CodeStudio({ node, onUseInWorkflow, onClose }) {
     if (node) {
       setName(node.data.params?.module || node.data.tid || 'node code');
       setCells([
-        { id: cellId(), source: node.data.params?.code || '' },
-        { id: cellId(),
+        { id: cellId(), source: node.data.params?.code || '', cell_type: 'code' },
+        { id: cellId(), cell_type: 'code',
           source: 'out = transform([dict(r) for r in sample], {})\nout' },
       ]);
     } else {
-      setCells([{ id: cellId(), source: '# scratch notebook — `sample`, '
-        + '`latest(tag)`, `history(tag, hours)`, `tags()` are available\n' }]);
+      setCells([{ id: cellId(), cell_type: 'code',
+        source: '# scratch notebook — `sample`, `latest(tag)`, '
+          + '`history(tag, hours)`, `tags()` are available\n' }]);
     }
     // offer to restore an auto-saved checkpoint if one exists
     api(`/api/drafts/${nbKey.current}`)
@@ -304,14 +359,20 @@ export default function CodeStudio({ node, onUseInWorkflow, onClose }) {
 
   const runAll = async (restart = false) => {
     setBusyAll(true);
+    let first = true;
     for (let i = 0; i < cells.length; i += 1) {
+      if (cellType(cells[i]) !== 'code') continue; // markdown cells don't run
       // eslint-disable-next-line no-await-in-loop
-      await runCell(cells[i], restart && i === 0);
+      await runCell(cells[i], restart && first);
+      first = false;
     }
     setBusyAll(false);
   };
 
-  const addCell = () => setCells((cs) => [...cs, { id: cellId(), source: '' }]);
+  const addCell = (type = 'code') =>
+    setCells((cs) => [...cs, { id: cellId(), source: '', cell_type: type }]);
+  const setType = (id, type) =>
+    setCells((cs) => cs.map((c) => (c.id === id ? { ...c, cell_type: type } : c)));
   const deleteCell = (id) => {
     setCells((cs) => (cs.length > 1 ? cs.filter((c) => c.id !== id) : cs));
     setOutputs((o) => { const n = { ...o }; delete n[id]; return n; });
@@ -332,15 +393,20 @@ export default function CodeStudio({ node, onUseInWorkflow, onClose }) {
     setName(m.name);
     setDesc(m.description || '');
     setCells((m.cells?.length ? m.cells : [{ id: cellId(), source: m.code }])
-      .map((c) => ({ id: c.id || cellId(), source: c.source })));
+      .map((c) => ({ id: c.id || cellId(), source: c.source,
+        cell_type: cellType(c) })));
     setOutputs({});
     setNote(`opened “${m.name}”`);
   };
 
   const newModule = () => {
     setModuleId(null); setName(''); setDesc('');
-    setCells([{ id: cellId(), source: '' }]); setOutputs({});
+    setCells([{ id: cellId(), source: '', cell_type: 'code' }]); setOutputs({});
   };
+
+  // the deployable transform is the first CODE cell
+  const firstCodeSource = () =>
+    cells.find((c) => cellType(c) === 'code')?.source || '';
 
   const save = async () => {
     if (!name.trim()) { setNote('give the module a name first'); return; }
@@ -349,8 +415,9 @@ export default function CodeStudio({ node, onUseInWorkflow, onClose }) {
       await api(`/api/code/${id}`, {
         method: 'PUT',
         body: { config: { name: name.trim(), description: desc,
-          code: cells[0]?.source || '',
-          cells: cells.map((c) => ({ id: c.id, source: c.source })) } },
+          code: firstCodeSource(),
+          cells: cells.map((c) => ({ id: c.id, source: c.source,
+            cell_type: cellType(c) })) } },
       });
       setModuleId(id);
       await loadModules();
@@ -365,10 +432,56 @@ export default function CodeStudio({ node, onUseInWorkflow, onClose }) {
 
   const restoreCheckpoint = () => {
     setCells(checkpoint.data.cells.map(
-      (c) => ({ id: c.id || cellId(), source: c.source }),
+      (c) => ({ id: c.id || cellId(), source: c.source, cell_type: cellType(c) }),
     ));
     setNote('restored your last checkpoint');
     setCheckpoint(null);
+  };
+
+  // ── .ipynb export / import (standard Jupyter notebook) ──
+  const downloadIpynb = () => {
+    const nb = {
+      cells: cells.map((c) => {
+        const ct = cellType(c);
+        const e = { cell_type: ct, metadata: {}, source: c.source || '' };
+        if (ct === 'code') { e.execution_count = null; e.outputs = []; }
+        return e;
+      }),
+      metadata: {
+        kernelspec: { display_name: 'Python 3', language: 'python', name: 'python3' },
+        language_info: { name: 'python', file_extension: '.py' },
+        runpilot: { name: name || '' },
+      },
+      nbformat: 4, nbformat_minor: 5,
+    };
+    const blob = new Blob([JSON.stringify(nb, null, 1)],
+      { type: 'application/x-ipynb+json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `${nbSlug(name || 'notebook')}.ipynb`;
+    a.click();
+    URL.revokeObjectURL(a.href);
+  };
+
+  const importFile = useRef(null);
+  const importIpynb = (file) => {
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = async () => {
+      try {
+        const nb = JSON.parse(reader.result);
+        const r = await api('/api/code/import', { method: 'POST', body: { ipynb: nb } });
+        setCells(r.cells.map((c) => ({ id: cellId(), source: c.source,
+          cell_type: cellType(c) })));
+        setModuleId(null);
+        if (r.name) setName(r.name);
+        setOutputs({});
+        setNote(`imported ${r.cells.length} cells from .ipynb`);
+      } catch (e) {
+        setNote(`✗ ${e.detail || e.message || 'invalid .ipynb'}`);
+      }
+    };
+    reader.readAsText(file);
   };
 
   const del = async (id, e) => {
@@ -403,10 +516,17 @@ export default function CodeStudio({ node, onUseInWorkflow, onClose }) {
           <button className="ghost" onClick={() => runAll(true)} disabled={busyAll}>
             ⟳ Restart &amp; run
           </button>
+          <button className="ghost" title="download as a Jupyter .ipynb"
+            onClick={downloadIpynb}>⬇ .ipynb</button>
+          <button className="ghost" title="import a .ipynb notebook"
+            onClick={() => importFile.current?.click()}>⬆ Import</button>
+          <input ref={importFile} type="file" accept=".ipynb,application/json"
+            style={{ display: 'none' }}
+            onChange={(e) => { importIpynb(e.target.files[0]); e.target.value = ''; }} />
           <button className="ghost" onClick={save}>💾 Save to repository</button>
           {node && (
             <button className="primary"
-              onClick={() => onUseInWorkflow(cells[0]?.source || '',
+              onClick={() => onUseInWorkflow(firstCodeSource(),
                 moduleId ? name : null)}>
               ✓ Use in workflow
             </button>
@@ -494,10 +614,14 @@ export default function CodeStudio({ node, onUseInWorkflow, onClose }) {
                 onRun={() => runCell(c)}
                 onDelete={() => deleteCell(c.id)}
                 onMove={(d) => moveCell(c.id, d)}
+                onType={(t) => setType(c.id, t)}
                 onView={trackView}
                 onFocus={(id) => { activeCell.current = id; }} />
             ))}
-            <button className="ghost nb-add" onClick={addCell}>+ Cell</button>
+            <div className="row nb-add">
+              <button className="ghost" onClick={() => addCell('code')}>+ Code</button>
+              <button className="ghost" onClick={() => addCell('markdown')}>+ Text</button>
+            </div>
           </div>
         </div>
       </div>

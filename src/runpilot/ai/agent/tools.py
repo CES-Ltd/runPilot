@@ -58,6 +58,7 @@ class ToolContext:
     driver_manager: Any = None
     pending: Any = None  # PendingActions
     write_guard: Any = None  # shared so the rate-limit window persists
+    live: Any = None  # LiveFeed — current values straight off the bus
 
 
 class ToolRegistry:
@@ -255,11 +256,52 @@ async def _search_plant_log(
         out.append({
             "id": e["id"], "title": e["title"], "body": e["body"],
             "asset_id": e["asset_id"], "category": e["category"],
-            "status": e["status"], "author": e["author"],
+            "status": e["status"],
+            "logged_by": e["author"],  # attribute the entry to its technician
             "created_at": e["created_at"],
-            "comments": [c["body"] for c in full.get("comments", [])],
+            # keep author on each comment so the agent can say who said what
+            "comments": [
+                {"by": c["author"], "text": c["body"], "at": c["created_at"]}
+                for c in full.get("comments", [])
+            ],
         })
     return json.dumps(out) if out else "No matching plant-log entries."
+
+
+async def _get_live_values(
+    ctx: ToolContext, asset_id: str | None = None, tag: str | None = None
+) -> str:
+    """Current values straight off the pipeline (LiveFeed last-value cache)."""
+    from datetime import datetime, timezone
+
+    live = getattr(ctx, "live", None)
+    if live is None or not getattr(live, "last", None):
+        return "No live values available (pipeline not running)."
+    bound: set | None = None
+    if asset_id:
+        try:
+            bound = {
+                (b.device_id, b.tag_name)
+                for b in ctx.asset_db.list_bindings(asset_id)
+            }
+        except Exception:
+            bound = None
+    now = datetime.now(timezone.utc)
+    out = []
+    for (dev, tid), r in live.last.items():
+        if bound is not None and (dev, tid) not in bound:
+            continue
+        if tag and tag.lower() not in tid.lower():
+            continue
+        out.append({
+            "tag": tid, "device": dev,
+            "value": round(r.value, 3) if isinstance(r.value, (int, float))
+            else r.value,
+            "unit": r.unit, "quality": r.quality.value,
+            "age_s": round((now - r.timestamp_utc).total_seconds(), 1),
+        })
+    out.sort(key=lambda x: x["tag"])
+    return json.dumps(out[:80]) if out else "No matching live tags right now."
 
 
 async def _get_workflow_status(
@@ -363,11 +405,22 @@ def build_registry() -> ToolRegistry:
         permission=Permission.view_data,
     ))
     reg.register(Tool(
+        name="get_live_values",
+        description="Current real-time values straight off the pipeline for "
+                    "each tag (value, unit, quality, and how many seconds old "
+                    "the reading is). Filter by asset_id or a tag substring. "
+                    "Use this for 'right now' questions.",
+        parameters={"asset_id": string, "tag": string},
+        handler=_get_live_values,
+        permission=Permission.view_data,
+    ))
+    reg.register(Tool(
         name="search_plant_log",
         description="Search the technician plant log: past issues, fixes, and "
-                    "notes logged against equipment (with their comment "
-                    "threads). Use this to see what technicians did last time "
-                    "a similar problem occurred.",
+                    "notes logged against equipment, with who logged each one "
+                    "(logged_by) and their comment threads (each comment has "
+                    "'by'). Use this to see what a technician did last time a "
+                    "similar problem occurred, and to name who did it.",
         parameters={"query": string, "asset_id": string, "status": string},
         handler=_search_plant_log,
         permission=Permission.view_data,

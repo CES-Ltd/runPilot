@@ -181,6 +181,39 @@ HIST_ALARMS = [
      "Value -4.2 outside [-3.0, 3.0]", 1290, 45),
 ]
 
+# Technician work history for the plant log so the copilot can cite who did
+# what. (asset_id, category, title, body, author, hours_ago, comments)
+# comments = [(author, text, minutes_offset), ...]
+PLANT_LOG = [
+    ("capper", "fix", "Capper turret bearing replaced",
+     "Vibration had climbed to Zone C (~7 mm/s). Replaced the four "
+     "6205-2Z spindle bearings and re-greased. Vibration back to 1.9 mm/s.",
+     "m.torres", 6,
+     [("j.okafor", "Confirmed nominal on B shift, no recurrence.", 90)]),
+    ("filler", "fix", "Fill volume drift — dosing valve seal kit",
+     "Fill volume mean drifting toward 494 ml, Cpk under 1.3. Swapped the "
+     "FS600-SK21 dosing valve seal kit on head 3. Re-centred to 500.1 ml.",
+     "a.novak", 9,
+     [("m.torres", "Nice, checkweigher reject rate dropped back to ~1.5%.",
+       45)]),
+    ("compressor", "issue", "GA-75 unloader hunting, PF penalty",
+     "Compressor slamming load/unload; incomer power factor sagging below "
+     "0.85 during spikes. Suspect unloader valve. Cleaned and reseated the "
+     "minimum-pressure valve — hunting stopped.",
+     "r.singh", 14,
+     [("a.novak", "PF holding at 0.92 now. Watch it next peak window.", 60)]),
+    ("line-1", "note", "Changeover to 500 ml SKU — 22 min",
+     "Standard changeover. CIP filler bowl, cap chute + torque verify at "
+     "1.8 Nm, labeler reel + date code. Restart sequence per SOP.",
+     "j.okafor", 20, []),
+    ("capper", "question", "Occasional cap cross-thread at 600 cpm",
+     "Seeing 1-2 cross-threads per hour at full rate. Pick-off star "
+     "alignment? Or cap chute feed. Logging for the next PM.",
+     "a.novak", 30,
+     [("m.torres", "Check chute rail gap — mine was 0.3 mm wide, tightened "
+       "it and cross-threads stopped.", 120)]),
+]
+
 
 def seed(hours: int, data_dir: str, config_path: str) -> dict[str, int]:
     from runpilot.config.schema import load_config
@@ -255,7 +288,8 @@ def seed(hours: int, data_dir: str, config_path: str) -> dict[str, int]:
                     + timedelta(minutes=minute)).isoformat()
 
         conn = asset_db.conn
-        for table in ("shifts", "downtime_events", "production_runs", "alarms"):
+        for table in ("shifts", "downtime_events", "production_runs", "alarms",
+                      "plant_log", "plant_log_comments"):
             conn.execute(
                 f"DELETE FROM {table} WHERE id LIKE 'demo-%'"  # noqa: S608
             )
@@ -345,6 +379,29 @@ def seed(hours: int, data_dir: str, config_path: str) -> dict[str, int]:
                  day_ts(yesterday, minute + clear_m)),
             )
         counts["alarms"] = len(HIST_ALARMS)
+
+        # 8. plant log — technician work history (so the copilot can cite who
+        #    did what last time). Backdated so they read as real history.
+        for i, (asset, cat, title, body, author, when_h, comments) in enumerate(
+            PLANT_LOG
+        ):
+            created = (yesterday + timedelta(hours=when_h)).isoformat()
+            eid = f"demo-log-{i}"
+            conn.execute(
+                "INSERT INTO plant_log (id, title, body, asset_id, category, "
+                "status, tags, author, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, 'resolved', '[]', ?, ?, ?)",
+                (eid, title, body, asset, cat, author, created, created),
+            )
+            for j, (cby, ctext, coff) in enumerate(comments):
+                conn.execute(
+                    "INSERT INTO plant_log_comments (id, entry_id, author, "
+                    "body, created_at) VALUES (?, ?, ?, ?, ?)",
+                    (f"demo-log-{i}-c{j}", eid, cby, ctext,
+                     (yesterday + timedelta(hours=when_h, minutes=coff + 20))
+                     .isoformat()),
+                )
+        counts["plant_log"] = len(PLANT_LOG)
         conn.commit()
         ts_db.close()
     finally:

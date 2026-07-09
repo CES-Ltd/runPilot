@@ -498,8 +498,11 @@ class AssetDB:
             clauses.append("e.category = ?")
             params.append(category)
         if query:
-            clauses.append("(e.title LIKE ? OR e.body LIKE ?)")
-            params += [f"%{query}%", f"%{query}%"]
+            # match every word in the query (title OR body), so "capper
+            # bearing" finds "Capper turret bearing replaced"
+            for term in query.split()[:8]:
+                clauses.append("(e.title LIKE ? OR e.body LIKE ?)")
+                params += [f"%{term}%", f"%{term}%"]
         where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
         params.append(limit)
         rows = self.conn.execute(

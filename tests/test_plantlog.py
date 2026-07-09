@@ -131,6 +131,42 @@ async def test_search_plant_log_tool(log_client):
     out = await reg.dispatch("search_plant_log", {"query": "bearing"}, ctx)
     assert "Bearing replaced" in out and "6205-2Z" in out
     assert "1.9 mm/s" in out  # comment thread included
+    # attribution: the entry names its author and each comment names its own
+    assert '"logged_by": "op"' in out
+    assert '"by": "op2"' in out
+
+
+async def test_get_live_values_tool(log_client):
+    from runpilot.ai.agent.loop import PendingActions
+    from runpilot.ai.agent.tools import ToolContext, build_registry
+    from runpilot.drivers.base import Quality, TagReading
+    from runpilot.security.auth import User
+
+    client, asset_db, audit = log_client
+
+    class FakeLive:
+        last = {
+            ("capper", "capper_vibration"): TagReading.now(
+                tag_id="capper_vibration", value=6.9, raw_value=6.9,
+                quality=Quality.GOOD, unit="mm/s", data_type="float32",
+                device_id="capper", sequence=1),
+            ("filler", "fill_volume"): TagReading.now(
+                tag_id="fill_volume", value=499.8, raw_value=499.8,
+                quality=Quality.GOOD, unit="ml", data_type="float32",
+                device_id="filler", sequence=2),
+        }
+
+    reg = build_registry()
+    base = dict(asset_db=asset_db, ts_db=None, audit=audit,
+                config=client.app.state.config,
+                pending=PendingActions(ttl_s=60),
+                user=User(id=1, username="op", role=Role.operator, created_at=""))
+    ctx = ToolContext(live=FakeLive(), **base)
+    out = await reg.dispatch("get_live_values", {"tag": "vibration"}, ctx)
+    assert "capper_vibration" in out and "6.9" in out and "fill_volume" not in out
+    # no live feed → graceful, not an error
+    ctx2 = ToolContext(live=None, **base)
+    assert "No live values" in await reg.dispatch("get_live_values", {}, ctx2)
 
 
 async def test_agent_answers_at_tool_limit(log_client):

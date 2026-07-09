@@ -28,6 +28,7 @@ def _ctx(request: Request) -> ToolContext:
         driver_manager=getattr(state, "driver_manager", None),
         pending=getattr(state, "pending_actions", None),
         write_guard=getattr(state, "write_guard", None),
+        live=getattr(state, "live", None),
     )
 
 

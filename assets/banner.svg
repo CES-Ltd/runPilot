@@ -1,0 +1,58 @@
+<svg width="1280" height="340" viewBox="0 0 1280 340" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="RunPilot — Edge-compute SCADA for smart factories">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1280" y2="340" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#0A1220"/>
+      <stop offset="0.55" stop-color="#0D1B2E"/>
+      <stop offset="1" stop-color="#0A1626"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1280" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#22D3EE"/>
+      <stop offset="0.5" stop-color="#38BDF8"/>
+      <stop offset="1" stop-color="#818CF8"/>
+    </linearGradient>
+    <linearGradient id="title" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#F8FAFC"/>
+      <stop offset="1" stop-color="#CBD5E1"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#38BDF8" stop-opacity="0.28"/>
+      <stop offset="1" stop-color="#38BDF8" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#1E3A5F" stroke-opacity="0.35" stroke-width="1"/>
+    </pattern>
+  </defs>
+
+  <rect width="1280" height="340" rx="14" fill="url(#bg)"/>
+  <rect width="1280" height="340" rx="14" fill="url(#grid)"/>
+  <ellipse cx="640" cy="120" rx="520" ry="200" fill="url(#glow)"/>
+
+  <!-- data pipeline motif: PLC -> edge -> cloud -->
+  <g stroke="url(#accent)" stroke-width="2" opacity="0.9">
+    <path d="M 90 268 H 330" stroke-dasharray="1 7" stroke-linecap="round"/>
+    <path d="M 400 268 H 620" stroke-dasharray="1 7" stroke-linecap="round"/>
+    <path d="M 690 268 H 910" stroke-dasharray="1 7" stroke-linecap="round"/>
+    <path d="M 980 268 H 1190" stroke-dasharray="1 7" stroke-linecap="round"/>
+  </g>
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#7DD3FC">
+    <g>
+      <rect x="330" y="252" width="70" height="32" rx="8" fill="#0B2239" stroke="#155E88"/>
+      <text x="365" y="273" text-anchor="middle">PLC</text>
+    </g>
+    <g>
+      <rect x="620" y="252" width="70" height="32" rx="8" fill="#0B2239" stroke="#155E88"/>
+      <text x="655" y="273" text-anchor="middle">EDGE</text>
+    </g>
+    <g>
+      <rect x="910" y="252" width="70" height="32" rx="8" fill="#0B2239" stroke="#155E88"/>
+      <text x="945" y="273" text-anchor="middle">CLOUD</text>
+    </g>
+  </g>
+
+  <!-- wordmark -->
+  <g font-family="ui-sans-serif, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+    <text x="640" y="138" text-anchor="middle" font-size="76" font-weight="800" letter-spacing="-2" fill="url(#title)">Run<tspan fill="url(#accent)">Pilot</tspan></text>
+    <text x="640" y="182" text-anchor="middle" font-size="21" fill="#94A3B8" letter-spacing="0.5">Edge-compute SCADA for smart factories</text>
+    <text x="640" y="214" text-anchor="middle" font-size="14" fill="#64748B" letter-spacing="2">8 PLC PROTOCOLS · VISUAL WORKFLOWS · AI COPILOT · OFFLINE-FIRST</text>
+  </g>
+</svg>

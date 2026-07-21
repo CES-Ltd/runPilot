@@ -1,4 +1,15 @@
-# RunPilot
+<p align="center">
+  <img src="assets/banner.svg" alt="RunPilot — Edge-compute SCADA for smart factories" width="100%">
+</p>
+
+<p align="center"><b>Made with ❤️ by Lumi</b></p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT">
+  <img src="https://img.shields.io/badge/python-3.11%2B-3776AB.svg?logo=python&logoColor=white" alt="Python 3.11+">
+  <img src="https://img.shields.io/badge/status-beta-orange.svg" alt="Status: beta">
+  <img src="https://img.shields.io/badge/runs%20on-RPi%20%C2%B7%20Jetson%20%C2%B7%20IPC-38BDF8.svg" alt="Runs on edge hardware">
+</p>
 
 Edge-compute SCADA platform for smart factories — 8 PLC protocols out of the
 box, a visual workflow builder, and an AI assistant with tool calling, all
